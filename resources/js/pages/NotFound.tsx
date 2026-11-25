@@ -1,14 +1,25 @@
-import { usePage } from '@inertiajs/react';
+import { router, usePage } from '@inertiajs/react';
 import { useEffect } from "react";
 import { ArrowLeft, SearchX } from "lucide-react";
 
 const NotFound = () => {
-  const { url } = usePage(); 
+  const { url, props } = usePage<any>();
   const location = { pathname: url };
+  const isAuthenticated = Boolean(props?.auth?.user?.id);
+  const landingRoute = props?.defaultLandingRoute || '/dashboard';
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      const target = String(url || '').startsWith('/admin') ? '/admin/login' : '/login';
+      router.visit(target);
+      return;
+    }
     console.error("404 Error: User attempted to access non-existent route:", location.pathname);
-  }, [location.pathname]);
+  }, [isAuthenticated, location.pathname, url]);
+
+  if (!isAuthenticated) {
+    return null;
+  }
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#F8F9FA] dark:bg-background p-4 relative overflow-hidden">
@@ -32,7 +43,7 @@ const NotFound = () => {
            </p>
         </div>
 
-        <a href="/" className="w-full py-4 rounded-xl bg-primary text-primary-foreground font-black text-base flex items-center justify-center gap-2 hover:opacity-90 active:scale-[0.98] transition-all shadow-lg hover:shadow-xl">
+        <a href={landingRoute} className="w-full py-4 rounded-xl bg-primary text-primary-foreground font-black text-base flex items-center justify-center gap-2 hover:opacity-90 active:scale-[0.98] transition-all shadow-lg hover:shadow-xl">
           <ArrowLeft size={20} />
           Return to Dashboard
         </a>

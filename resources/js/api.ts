@@ -1,6 +1,7 @@
 import {
   cacheRecord,
   cacheRecords,
+  replaceStoreCachedRecords,
   getCachedRecords,
   getCachedRecord,
   removeCachedRecord,
@@ -21,20 +22,58 @@ export interface Session {
 
 const API_URL = '/api';
 
+const AUTH_PAGE_PATHS = new Set(['/login', '/signup', '/reset-password', '/admin/login']);
+
+export function isAuthGuestPath(pathname?: string): boolean {
+  if (typeof window === 'undefined' && !pathname) return false;
+  const p = (pathname || window.location.pathname || '/').split('?')[0];
+  return AUTH_PAGE_PATHS.has(p);
+}
+
+export function clearClientAuthCaches(): void {
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && (k === 'cached_auth_user' || k === 'cached_stores' || k === 'cached_admin_user' || k === 'currentStoreId' || k.startsWith('cached_store_data_'))) {
+          keysToRemove.push(k);
+        }
+      }
+      keysToRemove.forEach(k => localStorage.removeItem(k));
+    } catch (_) {}
+  }
+
+  if (typeof document !== 'undefined') {
+    try {
+      document.cookie = 'active_store_id=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; max-age=0; SameSite=Lax';
+    } catch (_) {}
+  }
+
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
+    try {
+      navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_AUTH_STATE' });
+    } catch (_) {}
+  }
+}
+
 const getCsrfToken = () => {
+  if (typeof document === 'undefined') return '';
   const name = 'XSRF-TOKEN=';
-  const decodedCookie = decodeURIComponent(document.cookie);
-  const ca = decodedCookie.split(';');
-  for (let i = 0; i < ca.length; i++) {
-    let c = ca[i];
-    while (c.charAt(0) == ' ') {
-      c = c.substring(1);
-    }
-    if (c.indexOf(name) == 0) {
-      return c.substring(name.length, c.length);
+  const parts = document.cookie ? document.cookie.split(';') : [];
+  for (let i = 0; i < parts.length; i++) {
+    const trimmed = parts[i].trim();
+    if (trimmed.startsWith(name)) {
+      const raw = trimmed.substring(name.length);
+      try {
+        return decodeURIComponent(raw);
+      } catch (_) {
+        return raw;
+      }
     }
   }
-  return '';
+  const metaToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
+  return metaToken || '';
 };
 
 const inFlightRequests = new Map<string, Promise<any>>();
@@ -361,7 +400,7 @@ class QueryBuilder {
         }
 
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 2500);
+        const timeoutId = setTimeout(() => controller.abort(), 15000);
         const res = await fetch(url, {
           method,
           credentials: 'same-origin',
@@ -372,9 +411,8 @@ class QueryBuilder {
         clearTimeout(timeoutId);
 
         if (res.status === 401 || res.status === 419) {
-          // Force a reload to trigger Inertia redirect to login if session expires
-          window.location.reload();
-          return { data: null, error: new Error('Session expired') };
+          console.warn('[API] Auth status', res.status, 'on', url);
+          return { data: null, error: new Error('Unauthenticated') };
         }
 
         if (!res.ok) {
@@ -391,6 +429,9 @@ class QueryBuilder {
 
         if (res.status !== 204) {
           data = await res.json();
+          if (data && !Array.isArray(data) && data.offline === true && 'data' in data) {
+            return this.handleOfflineFallback(method, url);
+          }
         }
 
         const contentRange = res.headers.get('Content-Range');
@@ -495,11 +536,17 @@ class LaravelAuthMock {
   private sessionCache: { session: Session | null; expiresAt: number } | null = null;
 
   async getSession() {
+    if (isAuthGuestPath()) {
+      this.sessionCache = null;
+      return { data: { session: null }, error: null };
+    }
+
     if (this.sessionCache && this.sessionCache.expiresAt > Date.now()) {
       return { data: { session: this.sessionCache.session }, error: null };
     }
 
     // Check Inertia initial page props first to avoid a round-trip network request on initial mount
+    let serverExplicitlyNull = false;
     if (typeof document !== 'undefined') {
       try {
         const appEl = document.getElementById('app');
@@ -513,12 +560,17 @@ class LaravelAuthMock {
             try { localStorage.setItem('cached_auth_user', JSON.stringify(user)); } catch (_) {}
             return { data: { session }, error: null };
           }
+          if (parsed?.props?.auth && user === null && !parsed?.props?.isOfflineFallback) {
+            serverExplicitlyNull = true;
+          }
         }
       } catch (e) { }
     }
 
-    // Check localStorage cached auth user if offline or network drops
-    if (typeof localStorage !== 'undefined') {
+    const isBrowserOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+
+    // Only fall back to cached auth user before network check when offline or when page props did not explicitly reject auth
+    if ((isBrowserOffline || !serverExplicitlyNull) && typeof localStorage !== 'undefined') {
       try {
         const cachedUserStr = localStorage.getItem('cached_auth_user');
         if (cachedUserStr) {
@@ -531,14 +583,13 @@ class LaravelAuthMock {
       } catch (_) {}
     }
 
-    const isBrowserOffline = typeof navigator !== 'undefined' && !navigator.onLine;
     if (isBrowserOffline) {
       return { data: { session: null }, error: null };
     }
 
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 1500);
+      const timeoutId = setTimeout(() => controller.abort(), 10000);
       const res = await fetch(`${API_URL}/user`, {
         headers: getHeaders(),
         credentials: 'same-origin',
@@ -548,11 +599,25 @@ class LaravelAuthMock {
       if (res.ok) {
         const user = await res.json();
         const session: Session = { access_token: 'session', user };
-        this.sessionCache = { session, expiresAt: Date.now() + 15000 };
+        this.sessionCache = { session, expiresAt: Date.now() + 60000 };
         try { localStorage.setItem('cached_auth_user', JSON.stringify(user)); } catch (_) {}
         return { data: { session }, error: null };
       }
     } catch (e) { }
+
+    // Fallback to cached auth user if network fails or times out
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const cachedUserStr = localStorage.getItem('cached_auth_user');
+        if (cachedUserStr) {
+          const user = JSON.parse(cachedUserStr);
+          if (user && user.id) {
+            const session: Session = { access_token: 'session', user };
+            return { data: { session }, error: null };
+          }
+        }
+      } catch (_) {}
+    }
 
     return { data: { session: null }, error: null };
   }
@@ -576,16 +641,24 @@ class LaravelAuthMock {
   }
 
   async signOut() {
+    this.sessionCache = null;
+    clearClientAuthCaches();
+    this.trigger('SIGNED_OUT', null);
+
     try {
       await fetch('/logout', {
         method: 'POST',
         headers: getHeaders(),
-        credentials: 'same-origin'
+        credentials: 'same-origin',
+        redirect: 'manual',
       });
-      // Force reload to trigger redirect
-      window.location.href = '/login';
-    } catch (e) { }
-    this.trigger('SIGNED_OUT', null);
+    } catch (_) {}
+
+    clearClientAuthCaches();
+
+    if (typeof window !== 'undefined') {
+      window.location.replace('/login');
+    }
     return { error: null };
   }
 
@@ -658,7 +731,7 @@ async function fetchStoreLicenseCombined(storeId: string): Promise<{ status: any
   const promise = (async () => {
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2000);
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
       const res = await fetch(`${API_URL}/rest/v1/rpc/get_store_license`, {
         method: 'POST',
         headers: getHeaders(),
@@ -856,6 +929,13 @@ export const api = {
             appointments: [],
             dentalCharts: [],
             doctors: [],
+            pharmacyMedicines: [],
+            pharmacyUnits: [],
+            pharmacyBatches: [],
+            prescriptions: [],
+            prescriptionItems: [],
+            pharmacySales: [],
+            pharmacySaleItems: [],
             licenseStatus: { status: 'active', plan_name: 'Offline Active', days_remaining: 999 },
             storeFeatures: {},
           };
@@ -878,6 +958,13 @@ export const api = {
             dbCustomers,
             dbExpenses,
             dbPayments,
+            dbPharmacyMedicines,
+            dbPharmacyUnits,
+            dbPharmacyBatches,
+            dbPrescriptions,
+            dbPrescriptionItems,
+            dbPharmacySales,
+            dbPharmacySaleItems,
           ] = await Promise.all([
             getCachedRecords('items', storeId),
             getCachedRecords('sales', storeId),
@@ -893,6 +980,13 @@ export const api = {
             getCachedRecords('customers', storeId),
             getCachedRecords('expenses', storeId),
             getCachedRecords('payments', storeId),
+            getCachedRecords('pharmacy_medicines', storeId),
+            getCachedRecords('pharmacy_units', storeId),
+            getCachedRecords('pharmacy_batches', storeId),
+            getCachedRecords('prescriptions', storeId),
+            getCachedRecords('prescription_items', storeId),
+            getCachedRecords('pharmacy_sales', storeId),
+            getCachedRecords('pharmacy_sale_items', storeId),
           ]);
 
           if (dbItems && dbItems.length > 0) cachedData.items = dbItems;
@@ -925,6 +1019,21 @@ export const api = {
           if (dbCustomers && dbCustomers.length > 0) cachedData.customers = dbCustomers;
           if (dbExpenses && dbExpenses.length > 0) cachedData.expenses = dbExpenses;
           if (dbPayments && dbPayments.length > 0) cachedData.payments = dbPayments;
+          if (dbPharmacyMedicines && dbPharmacyMedicines.length > 0) cachedData.pharmacyMedicines = dbPharmacyMedicines;
+          if (dbPharmacyUnits && dbPharmacyUnits.length > 0) cachedData.pharmacyUnits = dbPharmacyUnits;
+          if (dbPharmacyBatches && dbPharmacyBatches.length > 0) cachedData.pharmacyBatches = dbPharmacyBatches;
+          if (dbPrescriptions && dbPrescriptions.length > 0) {
+            const existingIds = new Set((cachedData.prescriptions || []).map((p: any) => p.id));
+            const newPr = dbPrescriptions.filter((p: any) => !existingIds.has(p.id));
+            cachedData.prescriptions = [...newPr, ...(cachedData.prescriptions || [])];
+          }
+          if (dbPrescriptionItems && dbPrescriptionItems.length > 0) cachedData.prescriptionItems = dbPrescriptionItems;
+          if (dbPharmacySales && dbPharmacySales.length > 0) {
+            const existingIds = new Set((cachedData.pharmacySales || []).map((s: any) => s.id));
+            const newSales = dbPharmacySales.filter((s: any) => !existingIds.has(s.id));
+            cachedData.pharmacySales = [...newSales, ...(cachedData.pharmacySales || [])];
+          }
+          if (dbPharmacySaleItems && dbPharmacySaleItems.length > 0) cachedData.pharmacySaleItems = dbPharmacySaleItems;
         } catch (_) {}
 
         return { data: cachedData, error: null };
@@ -936,20 +1045,24 @@ export const api = {
 
       try {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 2500);
-        const res = await fetch(`${API_URL}/rest/v1/rpc/get_store_data`, {
-          method: 'POST',
-          headers: getHeaders(),
-          credentials: 'same-origin',
-          body: JSON.stringify(params),
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
+        const timeoutId = setTimeout(() => controller.abort(), 12000);
+        let res: Response;
+        try {
+          res = await fetch(`${API_URL}/rest/v1/rpc/get_store_data`, {
+            method: 'POST',
+            headers: getHeaders(),
+            credentials: 'same-origin',
+            body: JSON.stringify(params),
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeoutId);
+        }
         if (res.ok) {
           const data = await res.json();
           try {
             localStorage.setItem(`cached_store_data_${params._store_id}`, JSON.stringify(data));
-            if (Array.isArray(data.items)) cacheRecords('items', data.items).catch(() => {});
+            if (Array.isArray(data.items) && params._store_id) replaceStoreCachedRecords('items', params._store_id, data.items).catch(() => {});
             if (Array.isArray(data.customers)) cacheRecords('customers', data.customers).catch(() => {});
             if (Array.isArray(data.suppliers)) cacheRecords('suppliers', data.suppliers).catch(() => {});
             if (Array.isArray(data.expenses)) cacheRecords('expenses', data.expenses).catch(() => {});
@@ -968,6 +1081,13 @@ export const api = {
             if (Array.isArray(data.appointments)) cacheRecords('appointments', data.appointments).catch(() => {});
             if (Array.isArray(data.dentalCharts)) cacheRecords('dental_charts', data.dentalCharts).catch(() => {});
             if (Array.isArray(data.doctors)) cacheRecords('doctors', data.doctors).catch(() => {});
+            if (Array.isArray(data.pharmacyMedicines)) cacheRecords('pharmacy_medicines', data.pharmacyMedicines).catch(() => {});
+            if (Array.isArray(data.pharmacyUnits)) cacheRecords('pharmacy_units', data.pharmacyUnits).catch(() => {});
+            if (Array.isArray(data.pharmacyBatches)) cacheRecords('pharmacy_batches', data.pharmacyBatches).catch(() => {});
+            if (Array.isArray(data.prescriptions)) cacheRecords('prescriptions', data.prescriptions).catch(() => {});
+            if (Array.isArray(data.prescriptionItems)) cacheRecords('prescription_items', data.prescriptionItems).catch(() => {});
+            if (Array.isArray(data.pharmacySales)) cacheRecords('pharmacy_sales', data.pharmacySales).catch(() => {});
+            if (Array.isArray(data.pharmacySaleItems)) cacheRecords('pharmacy_sale_items', data.pharmacySaleItems).catch(() => {});
           } catch (_) {}
           return { data, error: null };
         } else {
@@ -1009,15 +1129,19 @@ export const api = {
           'X-Idempotency-Key': generateIdempotencyKey(requestKey)
         };
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 3000);
-        const res = await fetch(fullUrl, {
-          method: 'POST',
-          headers: getHeaders(extraHeaders),
-          credentials: 'same-origin',
-          body: JSON.stringify(body),
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
+        const timeoutId = setTimeout(() => controller.abort(), 12000);
+        let res: Response;
+        try {
+          res = await fetch(fullUrl, {
+            method: 'POST',
+            headers: getHeaders(extraHeaders),
+            credentials: 'same-origin',
+            body: JSON.stringify(body),
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeoutId);
+        }
         const data = await res.json();
         window.dispatchEvent(new CustomEvent('action-complete'));
         if (!res.ok) return { data: { error: data.error || data.message || 'Error' }, error: null };

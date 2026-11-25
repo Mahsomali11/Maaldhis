@@ -77,6 +77,8 @@ class TransferController extends Controller
                 'created_by' => $userId,
             ]);
 
+            app(\App\Services\AccountingService::class)->postTransferJournal($transfer, (string) $userId);
+
             DB::commit();
 
             return response()->json(['success' => true, 'transfer' => $transfer]);

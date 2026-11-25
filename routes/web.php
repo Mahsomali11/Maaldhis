@@ -8,6 +8,15 @@ use Inertia\Inertia;
 // ============================================================
 
 Route::get('/', function () {
+    if (\Illuminate\Support\Facades\Auth::check()) {
+        $user = \Illuminate\Support\Facades\Auth::user();
+        $ctx = \App\Support\PerformanceCache::getUserAccessContext((string) $user->id, $user->email ?? null);
+        if (!empty($ctx['is_admin'])) {
+            return redirect('/admin/dashboard');
+        }
+        $activeStore = \App\Support\StoreAccessHelper::resolveActiveStore(request(), $user, $ctx);
+        return redirect(\App\Support\StoreAccessHelper::getLandingRouteForStore($activeStore));
+    }
     return redirect()->route('login');
 });
 
@@ -35,6 +44,8 @@ Route::middleware('guest')->group(function () {
         return Inertia::render('SignupPage');
     })->name('signup');
 
+    Route::post('/signup/send-otp', [\App\Http\Controllers\WebAuthController::class, 'sendRegistrationOtp']);
+    Route::post('/signup/verify-otp', [\App\Http\Controllers\WebAuthController::class, 'verifyRegistrationOtp']);
     Route::post('/signup', [\App\Http\Controllers\WebAuthController::class, 'signup']);
     Route::post('/signup-with-store', [\App\Http\Controllers\WebAuthController::class, 'signupWithStore']);
 
@@ -48,6 +59,7 @@ Route::get('/license-blocked', fn() => Inertia::render('LicenseBlockPage'));
 
 // Logout (works for both, clears session)
 Route::post('/logout', [\App\Http\Controllers\WebAuthController::class, 'logout'])->name('logout');
+Route::get('/logout', fn () => redirect('/login'));
 
 // ============================================================
 // ADMIN ROUTES — Requires auth + admin_roles entry
@@ -65,11 +77,14 @@ Route::middleware('guest')->group(function () {
 
 // Admin Logout
 Route::post('/admin/logout', [\App\Http\Controllers\WebAuthController::class, 'adminLogout'])->name('admin.logout');
+Route::get('/admin/logout', fn () => redirect('/admin/login'));
 
 // All /admin/* pages — protected by AdminMiddleware & role:super_admin
 Route::prefix('admin')->middleware(['auth', 'admin', 'role:super_admin'])->group(function () {
-    Route::get('/dashboard', fn() => Inertia::render('admin/AdminDashboardPage'))->name('admin.dashboard');
+    Route::get('/', fn() => redirect()->route('admin.dashboard'));
+    Route::get('/dashboard', [\App\Http\Controllers\Admin\AdminDashboardController::class, 'index'])->name('admin.dashboard');
     Route::get('/stores', fn() => Inertia::render('admin/AdminStoresPage'));
+    Route::get('/business-models', fn() => Inertia::render('admin/AdminBusinessModelsPage'));
     Route::get('/licenses', fn() => Inertia::render('admin/AdminLicensesPage'));
     Route::get('/subscriptions', fn() => Inertia::render('admin/AdminSubscriptionsPage'));
     Route::get('/payments', fn() => Inertia::render('admin/AdminPaymentsPage'));
@@ -86,8 +101,15 @@ Route::prefix('admin')->middleware(['auth', 'admin', 'role:super_admin'])->group
 // NORMAL USER ROUTES — Requires auth, blocks super admin users
 // ============================================================
 
-Route::middleware(['auth', 'block_admin', 'role:owner,admin,cashier,inventory_manager,staff'])->group(function () {
-    Route::get('/dashboard', fn() => Inertia::render('DashboardPage'))->name('dashboard');
+Route::middleware(['auth', 'block_admin', 'role:owner,admin,accountant,cashier,inventory_manager,staff', 'store_guard'])->group(function () {
+    Route::get('/dashboard', function () {
+        $activeStore = \App\Support\StoreAccessHelper::resolveActiveStore(request());
+        if ($activeStore && ($activeStore->business_type === 'pharmacy' || !empty($activeStore->has_pharmacy_module))) {
+            return Inertia::render('pharmacy/PharmacyDashboardPage');
+        }
+        return Inertia::render('DashboardPage');
+    })->name('dashboard');
+    Route::get('/dental/dashboard', fn() => Inertia::render('DashboardPage'));
     Route::get('/start-sale', fn() => Inertia::render('StartSalePage'));
     Route::get('/pos', fn() => Inertia::render('StartSalePage'));
     Route::get('/customer-display', fn() => Inertia::render('CustomerDisplayPage'));
@@ -116,6 +138,17 @@ Route::middleware(['auth', 'block_admin', 'role:owner,admin,cashier,inventory_ma
     Route::get('/dental-catalog', fn() => Inertia::render('dental/DentalCatalogPage'));
     Route::get('/dental-doctors', fn() => Inertia::render('dental/DoctorsPage'));
     Route::get('/doctors', fn() => Inertia::render('dental/DoctorsPage'));
+    Route::get('/pharmacy', fn() => Inertia::render('pharmacy/PharmacyDashboardPage'));
+    Route::get('/pharmacy/dashboard', fn() => Inertia::render('pharmacy/PharmacyDashboardPage'));
+    Route::get('/pharmacy/pos', fn() => Inertia::render('pharmacy/PharmacyPosPage'));
+    Route::get('/pharmacy/dispense', fn() => Inertia::render('pharmacy/PharmacyPosPage'));
+    Route::get('/pharmacy/medicines', fn() => Inertia::render('pharmacy/MedicinesPage'));
+    Route::get('/pharmacy/catalog', fn() => Inertia::render('pharmacy/MedicinesPage'));
+    Route::get('/pharmacy/batches', fn() => Inertia::render('pharmacy/BatchesPage'));
+    Route::get('/pharmacy/prescriptions', fn() => Inertia::render('pharmacy/PrescriptionsPage'));
+    Route::get('/pharmacy/patients', fn() => Inertia::render('pharmacy/PharmacyPatientsPage'));
+    Route::get('/pharmacy/doctors', fn() => Inertia::render('pharmacy/PharmacyDoctorsPage'));
+    Route::get('/pharmacy/sales-report', fn() => Inertia::render('SalesReportPage'));
     Route::get('/profile', fn() => Inertia::render('ProfilePage'));
     Route::get('/help', fn() => Inertia::render('HelpPage'));
     Route::get('/learning-center', fn() => Inertia::render('LearningCenterPage'));
@@ -132,11 +165,47 @@ Route::middleware(['auth', 'block_admin', 'role:owner,admin,cashier,inventory_ma
         Route::get('/store-edit', fn() => Inertia::render('StoreEditPage'));
         Route::get('/preferences', fn() => Inertia::render('PreferencesPage'));
     });
+
+    // HRM, Biometric Devices & Smart Attendance Module (Dedicated Individual Pages)
+    Route::get('/hrm-dashboard', fn() => Inertia::render('DashboardPage'));
+    Route::get('/hrm/attendance', fn() => Inertia::render('HrmAttendancePage'));
+    Route::get('/hrm-attendance', fn() => Inertia::render('HrmAttendancePage'));
+    Route::get('/attendance', fn() => Inertia::render('HrmAttendancePage'));
+    Route::get('/hrm/employees', fn() => Inertia::render('hrm/HrmEmployeesPage'));
+    Route::get('/hrm/employees/{id}', fn(string $id) => Inertia::render('hrm/HrmEmployeeDetailPage', ['employeeId' => $id]));
+    Route::get('/hrm/departments', fn() => Inertia::render('hrm/HrmDepartmentsPage'));
+    Route::get('/hrm/shifts', fn() => Inertia::render('hrm/HrmShiftsPage'));
+    Route::get('/hrm/leaves', fn() => Inertia::render('hrm/HrmLeavesPage'));
+    Route::get('/hrm/devices', fn() => Inertia::render('hrm/HrmDevicesPage'));
+
+    // Enterprise Accounting Module (Store Owner, Admin, Pharmacy Manager, Clinic Admin, Accountant)
+    Route::prefix('accounting')->middleware(['role:admin,accountant'])->group(function () {
+        Route::get('/coa', fn() => Inertia::render('accounting/ChartOfAccountsPage'));
+        Route::get('/journals', fn() => Inertia::render('accounting/JournalEntriesPage'));
+        Route::get('/ledger', fn() => Inertia::render('accounting/GeneralLedgerPage'));
+        Route::get('/trial-balance', fn() => Inertia::render('accounting/TrialBalancePage'));
+        Route::get('/profit-loss', fn() => Inertia::render('accounting/ProfitLossPage'));
+        Route::get('/balance-sheet', fn() => Inertia::render('accounting/BalanceSheetPage'));
+    });
 });
 
 // ============================================================
-// FALLBACK — 404 page
+// FALLBACK — Redirect unauthenticated guests to Login; 404 only for authenticated users
 // ============================================================
-Route::get('/{any}', function () {
+Route::any('/{any}', function (\Illuminate\Http\Request $request) {
+    if ($request->is('api/*') || ($request->expectsJson() && !$request->header('X-Inertia'))) {
+        if (!\Illuminate\Support\Facades\Auth::check()) {
+            return response()->json(['message' => 'Unauthenticated.'], 401);
+        }
+        return response()->json(['message' => 'Not Found.'], 404);
+    }
+
+    if (!\Illuminate\Support\Facades\Auth::check()) {
+        if ($request->is('admin*')) {
+            return redirect()->guest('/admin/login');
+        }
+        return redirect()->guest('/login');
+    }
+
     return Inertia::render('NotFound');
 })->where('any', '.*');

@@ -29,6 +29,18 @@ export const FEATURE_KEYS = {
   dental_charting: 'dental_charting',
   dental_billing: 'dental_billing',
   dental_catalog: 'dental_catalog',
+  pharmacy_dashboard: 'pharmacy_dashboard',
+  pharmacy_pos: 'pharmacy_pos',
+  pharmacy_medicines: 'pharmacy_medicines',
+  pharmacy_batches: 'pharmacy_batches',
+  pharmacy_prescriptions: 'pharmacy_prescriptions',
+  pharmacy_patients: 'pharmacy_patients',
+  pharmacy_doctors: 'pharmacy_doctors',
+  hrm_attendance: 'hrm_attendance',
+  hrm_employees: 'hrm_employees',
+  hrm_shifts: 'hrm_shifts',
+  hrm_leaves: 'hrm_leaves',
+  hrm_devices: 'hrm_devices',
 } as const;
 
 export type FeatureKey = keyof typeof FEATURE_KEYS;
@@ -98,6 +110,28 @@ export const FEATURE_GROUPS = [
       { key: 'dental_billing', label: 'Treatment Billing & Dental Invoicing' },
       { key: 'dental_catalog', label: 'Dental Services & Items Catalog' },
     ]
+  },
+  {
+    name: 'Pharmacy & Dispensary Module',
+    features: [
+      { key: 'pharmacy_dashboard', label: 'Pharmacy Dashboard & Expiry Alerts' },
+      { key: 'pharmacy_pos', label: 'Pharmacy POS & Dispensary Register' },
+      { key: 'pharmacy_medicines', label: 'Drug Catalog & Multi-Unit Packaging' },
+      { key: 'pharmacy_batches', label: 'Batch/Lot & FEFO Expiry Tracking' },
+      { key: 'pharmacy_prescriptions', label: 'Prescriptions & Clinical Dispensing' },
+      { key: 'pharmacy_patients', label: 'Pharmacy Patients & History' },
+      { key: 'pharmacy_doctors', label: 'Doctors & Prescribers Directory' },
+    ]
+  },
+  {
+    name: 'HRM & Biometric Attendance Module',
+    features: [
+      { key: 'hrm_attendance', label: 'Smart Attendance Reports & Top 3 Early Spotlight' },
+      { key: 'hrm_employees', label: 'Employee Directory & Biometric ID Mapping' },
+      { key: 'hrm_shifts', label: 'Work Shifts & Grace Period Schedules' },
+      { key: 'hrm_leaves', label: 'Employee Leave Requests & Approvals' },
+      { key: 'hrm_devices', label: 'Universal Biometric Device Connector' },
+    ]
   }
 ];
 
@@ -127,4 +161,14 @@ export const ROUTE_FEATURE_MAP: Record<string, FeatureKey> = {
   '/dental-charting': 'dental_charting',
   '/dental-billing': 'dental_billing',
   '/dental-catalog': 'dental_catalog',
+  '/pharmacy': 'pharmacy_dashboard',
+  '/pharmacy/dashboard': 'pharmacy_dashboard',
+  '/pharmacy/pos': 'pharmacy_pos',
+  '/pharmacy/dispense': 'pharmacy_pos',
+  '/pharmacy/medicines': 'pharmacy_medicines',
+  '/pharmacy/catalog': 'pharmacy_medicines',
+  '/pharmacy/batches': 'pharmacy_batches',
+  '/pharmacy/prescriptions': 'pharmacy_prescriptions',
+  '/pharmacy/patients': 'pharmacy_patients',
+  '/pharmacy/doctors': 'pharmacy_doctors',
 };

@@ -6,6 +6,8 @@ import { api as apiClient } from '@/api';
 import { cacheRecords } from '@/lib/offline/indexedDb';
 import type { Doctor } from '@/types';
 import { toast } from 'sonner';
+import { isValidEmail, normalizeEmail } from '@/lib/validation';
+import { getCsrfToken } from '@/context/AppContext';
 import {
   UserCheck, Plus, Search, Phone, Mail, Clock, Stethoscope, Edit2, Trash2,
   X, CheckCircle2, ShieldCheck, Calendar, Lock, Eye, EyeOff, Sparkles, Filter,
@@ -154,8 +156,13 @@ export default function DoctorsPage() {
       return;
     }
 
-    if (!form.email.trim()) {
+    const normalizedEmail = normalizeEmail(form.email);
+    if (!normalizedEmail) {
       toast.error('Email address is required for staff account creation');
+      return;
+    }
+    if (!isValidEmail(normalizedEmail)) {
+      toast.error('Please enter a valid email address (e.g. name@example.com).');
       return;
     }
 
@@ -182,18 +189,34 @@ export default function DoctorsPage() {
 
         let updatedViaApi = false;
         try {
+          const csrf = getCsrfToken();
           const res = await fetch(`/api/dental/doctors/${editingDoctor.id}`, {
             method: 'PUT',
             headers: {
               'Content-Type': 'application/json',
               'Accept': 'application/json',
               'X-Requested-With': 'XMLHttpRequest',
+              ...(csrf ? { 'X-XSRF-TOKEN': csrf } : {}),
             },
             credentials: 'same-origin',
             body: JSON.stringify(payload),
           });
-          if (res.ok) updatedViaApi = true;
-        } catch (_) {}
+          if (res.ok) {
+            updatedViaApi = true;
+          } else {
+            const errJson = await res.json().catch(() => ({}));
+            const firstErr = errJson?.errors && typeof errJson.errors === 'object'
+              ? Object.values(errJson.errors).flat().find(Boolean)
+              : null;
+            if (firstErr || errJson?.message || errJson?.error) {
+              throw new Error(String(firstErr || errJson.message || errJson.error));
+            }
+          }
+        } catch (netErr: any) {
+          if (netErr?.message && !String(netErr.message).includes('Failed to fetch')) {
+            throw netErr;
+          }
+        }
 
         if (!updatedViaApi) {
           const { error: apiErr } = await apiClient
@@ -219,18 +242,34 @@ export default function DoctorsPage() {
 
         let createdViaApi = false;
         try {
+          const csrf = getCsrfToken();
           const res = await fetch('/api/dental/doctors', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               'Accept': 'application/json',
               'X-Requested-With': 'XMLHttpRequest',
+              ...(csrf ? { 'X-XSRF-TOKEN': csrf } : {}),
             },
             credentials: 'same-origin',
             body: JSON.stringify(payload),
           });
-          if (res.ok) createdViaApi = true;
-        } catch (_) {}
+          if (res.ok) {
+            createdViaApi = true;
+          } else {
+            const errJson = await res.json().catch(() => ({}));
+            const firstErr = errJson?.errors && typeof errJson.errors === 'object'
+              ? Object.values(errJson.errors).flat().find(Boolean)
+              : null;
+            if (firstErr || errJson?.message || errJson?.error) {
+              throw new Error(String(firstErr || errJson.message || errJson.error));
+            }
+          }
+        } catch (netErr: any) {
+          if (netErr?.message && !String(netErr.message).includes('Failed to fetch')) {
+            throw netErr;
+          }
+        }
 
         if (!createdViaApi) {
           const { error: apiErr } = await apiClient

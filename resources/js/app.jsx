@@ -19,6 +19,7 @@ import { getPlatformName, syncDocumentBranding } from '@/hooks/usePlatformName';
 const ROUTE_PAGE_MAP = {
     '/': 'DashboardPage',
     '/dashboard': 'DashboardPage',
+    '/dental/dashboard': 'DashboardPage',
     '/pos': 'StartSalePage',
     '/start-sale': 'StartSalePage',
     '/sale': 'StartSalePage',
@@ -36,8 +37,23 @@ const ROUTE_PAGE_MAP = {
     '/stock-transfers': 'StockTransfersPage',
     '/stock-report': 'StockReportPage',
     '/receipt-history': 'ReceiptHistoryPage',
+    '/hrm-dashboard': 'DashboardPage',
+    '/hrm/attendance': 'HrmAttendancePage',
+    '/hrm-attendance': 'HrmAttendancePage',
+    '/attendance': 'HrmAttendancePage',
+    '/hrm/employees': 'hrm/HrmEmployeesPage',
+    '/hrm/departments': 'hrm/HrmDepartmentsPage',
+    '/hrm/shifts': 'hrm/HrmShiftsPage',
+    '/hrm/leaves': 'hrm/HrmLeavesPage',
+    '/hrm/devices': 'hrm/HrmDevicesPage',
     '/staff-accounts': 'StaffAccountsPage',
     '/payment-accounts': 'PaymentAccountsPage',
+    '/accounting/coa': 'accounting/ChartOfAccountsPage',
+    '/accounting/journals': 'accounting/JournalEntriesPage',
+    '/accounting/ledger': 'accounting/GeneralLedgerPage',
+    '/accounting/trial-balance': 'accounting/TrialBalancePage',
+    '/accounting/profit-loss': 'accounting/ProfitLossPage',
+    '/accounting/balance-sheet': 'accounting/BalanceSheetPage',
     '/profile': 'ProfilePage',
     '/preferences': 'PreferencesPage',
     '/store-edit': 'StoreEditPage',
@@ -56,12 +72,24 @@ const ROUTE_PAGE_MAP = {
     '/dental-catalog': 'dental/DentalCatalogPage',
     '/dental-doctors': 'dental/DoctorsPage',
     '/doctors': 'dental/DoctorsPage',
+    '/pharmacy': 'pharmacy/PharmacyDashboardPage',
+    '/pharmacy/dashboard': 'pharmacy/PharmacyDashboardPage',
+    '/pharmacy/pos': 'pharmacy/PharmacyPosPage',
+    '/pharmacy/dispense': 'pharmacy/PharmacyPosPage',
+    '/pharmacy/medicines': 'pharmacy/MedicinesPage',
+    '/pharmacy/catalog': 'pharmacy/MedicinesPage',
+    '/pharmacy/batches': 'pharmacy/BatchesPage',
+    '/pharmacy/prescriptions': 'pharmacy/PrescriptionsPage',
+    '/pharmacy/patients': 'pharmacy/PharmacyPatientsPage',
+    '/pharmacy/doctors': 'pharmacy/PharmacyDoctorsPage',
+    '/pharmacy/sales-report': 'SalesReportPage',
     '/license-blocked': 'LicenseBlockPage',
     '/login': 'LoginPage',
     '/signup': 'SignupPage',
     '/reset-password': 'ResetPasswordPage',
     '/admin/dashboard': 'admin/AdminDashboardPage',
     '/admin/stores': 'admin/AdminStoresPage',
+    '/admin/business-models': 'admin/AdminBusinessModelsPage',
     '/admin/licenses': 'admin/AdminLicensesPage',
     '/admin/subscriptions': 'admin/AdminSubscriptionsPage',
     '/admin/payments': 'admin/AdminPaymentsPage',
@@ -109,12 +137,25 @@ if (typeof window !== 'undefined') {
 
             let cachedUser = null;
             let cachedStores = [];
+            let currentStoreId = null;
             try {
                 const u = localStorage.getItem('cached_auth_user');
                 if (u) cachedUser = JSON.parse(u);
                 const s = localStorage.getItem('cached_stores');
                 if (s) cachedStores = JSON.parse(s);
+                currentStoreId = localStorage.getItem('currentStoreId');
             } catch (_) {}
+
+            if (pathname === '/' || pathname === '/dashboard') {
+                const currentStore = cachedStores.find(st => st.id === currentStoreId) || cachedStores[0];
+                if (currentStore) {
+                    const isDental = currentStore.business_type === 'dental_clinic' || currentStore.business_type === 'dental';
+                    const isPharmacy = currentStore.business_type === 'pharmacy';
+                    if (isPharmacy) {
+                        matchedComp = 'pharmacy/PharmacyDashboardPage';
+                    }
+                }
+            }
 
             const payload = {
                 component: matchedComp,
@@ -139,16 +180,11 @@ if (typeof window !== 'undefined') {
             });
         }
 
-        // 2. Fast timeout for online Inertia requests to prevent hanging on dropped connections
+        // 2. Online Inertia requests: execute standard nativeFetch directly without artificial timeouts
+        // Only if nativeFetch fails due to network disconnection, gracefully fallback to local offline render
         if (isInertia) {
             try {
-                const controller = new AbortController();
-                const timeoutId = setTimeout(() => controller.abort(), 1800);
-                const res = await nativeFetch(input, { ...init, signal: controller.signal });
-                clearTimeout(timeoutId);
-                if (res && res.status === 200) {
-                    return res;
-                }
+                return await nativeFetch(input, init);
             } catch (err) {
                 const rawUrl = typeof input === 'string' ? input : (input instanceof Request ? input.url : '');
                 let pathname = '/';
@@ -172,12 +208,25 @@ if (typeof window !== 'undefined') {
 
                 let cachedUser = null;
                 let cachedStores = [];
+                let currentStoreId = null;
                 try {
                     const u = localStorage.getItem('cached_auth_user');
                     if (u) cachedUser = JSON.parse(u);
                     const s = localStorage.getItem('cached_stores');
                     if (s) cachedStores = JSON.parse(s);
+                    currentStoreId = localStorage.getItem('currentStoreId');
                 } catch (_) {}
+
+                if (pathname === '/' || pathname === '/dashboard') {
+                    const currentStore = cachedStores.find(st => st.id === currentStoreId) || cachedStores[0];
+                    if (currentStore) {
+                        const isDental = currentStore.business_type === 'dental_clinic' || currentStore.business_type === 'dental';
+                        const isPharmacy = currentStore.business_type === 'pharmacy';
+                        if (isPharmacy) {
+                            matchedComp = 'pharmacy/PharmacyDashboardPage';
+                        }
+                    }
+                }
 
                 const payload = {
                     component: matchedComp,
@@ -255,10 +304,18 @@ router.visit = (url, options = {}) => {
     }
 };
 
-// Preserve authenticated user and store state across all offline Inertia navigations
+const GUEST_AUTH_ROUTES = new Set(['/login', '/signup', '/reset-password', '/admin/login']);
+
+// Preserve authenticated user and store state across offline Inertia navigations only
 router.on('navigate', (event) => {
     const page = event.detail?.page;
+    const pagePath = (page?.url || (typeof window !== 'undefined' ? window.location.pathname : '/')).split('?')[0];
+    if (GUEST_AUTH_ROUTES.has(pagePath)) {
+        return;
+    }
+
     if (page && page.props) {
+        const isOfflineFallback = Boolean(page.props.isOfflineFallback) || (typeof navigator !== 'undefined' && !navigator.onLine);
         let cachedUser = null;
         let cachedStores = [];
         try {
@@ -268,21 +325,36 @@ router.on('navigate', (event) => {
             if (s) cachedStores = JSON.parse(s);
         } catch (_) {}
 
-        if (!page.props.auth?.user && cachedUser) {
-            if (!page.props.auth) page.props.auth = {};
-            page.props.auth.user = cachedUser;
-        }
-        if ((!page.props.initialStores || page.props.initialStores.length === 0) && cachedStores?.length) {
-            page.props.initialStores = cachedStores;
+        if (isOfflineFallback) {
+            if (!page.props.auth?.user && cachedUser) {
+                if (!page.props.auth) page.props.auth = {};
+                page.props.auth.user = cachedUser;
+            }
+            if ((!page.props.initialStores || page.props.initialStores.length === 0) && cachedStores?.length) {
+                page.props.initialStores = cachedStores;
+            }
         }
         if (!page.props.systemBranding) {
             page.props.systemBranding = { system_name: 'Maaldhis' };
+        }
+
+        if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+            try {
+                const activeStoreId = localStorage.getItem('currentStoreId');
+                navigator.serviceWorker.controller.postMessage({
+                    type: 'SYNC_APP_STATE',
+                    auth: (page.props.auth?.user || cachedUser) ? { user: page.props.auth?.user || cachedUser } : null,
+                    stores: page.props.initialStores?.length ? page.props.initialStores : cachedStores,
+                    activeStoreId: activeStoreId || null,
+                });
+            } catch (_) {}
         }
     }
 });
 
 const ALL_SYSTEM_ROUTES = [
     '/dashboard',
+    '/dental/dashboard',
     '/start-sale',
     '/pos',
     '/sale',
@@ -319,6 +391,12 @@ const ALL_SYSTEM_ROUTES = [
     '/dental-catalog',
     '/doctors',
     '/dental-doctors',
+    '/pharmacy',
+    '/pharmacy/dashboard',
+    '/pharmacy/pos',
+    '/pharmacy/medicines',
+    '/pharmacy/batches',
+    '/pharmacy/prescriptions',
 ];
 
 // Register PWA Service Worker for seamless offline caching & refresh support
@@ -327,21 +405,22 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
         navigator.serviceWorker
             .register('/sw.js', { scope: '/' })
             .then((registration) => {
-                const sendPrecache = (sw) => {
+                const sendSync = (sw) => {
                     if (sw) {
-                        sw.postMessage({
-                            type: 'PRECACHE_ROUTES',
-                            routes: ALL_SYSTEM_ROUTES,
-                        });
-
+                        const curPath = (window.location.pathname || '/').split('?')[0];
+                        if (GUEST_AUTH_ROUTES.has(curPath)) {
+                            return;
+                        }
                         // Sync local auth user and stores
                         try {
                             const u = localStorage.getItem('cached_auth_user');
                             const s = localStorage.getItem('cached_stores');
+                            const activeStoreId = localStorage.getItem('currentStoreId');
                             sw.postMessage({
                                 type: 'SYNC_APP_STATE',
                                 auth: u ? { user: JSON.parse(u) } : null,
                                 stores: s ? JSON.parse(s) : [],
+                                activeStoreId: activeStoreId || null,
                             });
                         } catch (_) {}
 
@@ -357,14 +436,14 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
                 };
 
                 if (registration.active) {
-                    sendPrecache(registration.active);
+                    sendSync(registration.active);
                 }
                 registration.addEventListener('updatefound', () => {
                     const newWorker = registration.installing;
                     if (newWorker) {
                         newWorker.addEventListener('statechange', () => {
                             if (newWorker.state === 'activated') {
-                                sendPrecache(newWorker);
+                                sendSync(newWorker);
                             }
                         });
                     }
@@ -430,11 +509,13 @@ if (typeof window !== 'undefined') {
             }
         }
 
-        // Ensure safe hydration on props to prevent undefined crashes
+        // Ensure safe hydration on props only when offline/fallback and never on guest auth routes
         if (!initialPageData.props) initialPageData.props = {};
-        if (!initialPageData.props.auth) initialPageData.props.auth = { user: cachedUser };
-        else if (!initialPageData.props.auth.user && cachedUser) initialPageData.props.auth.user = cachedUser;
-        if (!initialPageData.props.initialStores && cachedStores.length > 0) initialPageData.props.initialStores = cachedStores;
+        const isGuestAuthRoute = GUEST_AUTH_ROUTES.has(currentPath);
+        const allowCachedAuthFallback = !isGuestAuthRoute && (Boolean(initialPageData.props.isOfflineFallback) || !navigator.onLine);
+        if (!initialPageData.props.auth) initialPageData.props.auth = { user: allowCachedAuthFallback ? cachedUser : null };
+        else if (!initialPageData.props.auth.user && allowCachedAuthFallback && cachedUser) initialPageData.props.auth.user = cachedUser;
+        if ((!initialPageData.props.initialStores || initialPageData.props.initialStores.length === 0) && allowCachedAuthFallback && cachedStores.length > 0) initialPageData.props.initialStores = cachedStores;
         if (!initialPageData.props.systemBranding) initialPageData.props.systemBranding = { system_name: 'Maaldhis' };
     } else {
         // Fallback if data-page attribute is missing
@@ -523,6 +604,11 @@ createInertiaApp({
         }
 
         let importPage = pages[`./pages/${name}.tsx`];
+        if (!importPage) {
+            if (name.toLowerCase() === 'admin/dashboard' || name.toLowerCase() === 'admin/admindashboard' || name === 'Admin/Dashboard') {
+                importPage = pages['./pages/admin/AdminDashboardPage.tsx'];
+            }
+        }
         if (!importPage) {
             const fallbackKey = Object.keys(pages).find(k => k.toLowerCase().endsWith(`/${name.toLowerCase()}.tsx`));
             if (fallbackKey) {

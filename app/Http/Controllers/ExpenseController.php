@@ -2,9 +2,12 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Expense;
+use App\Models\Payment;
+use App\Models\PaymentAccount;
+use App\Services\PharmacySaleService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use App\Models\Expense;
 use Carbon\Carbon;
 
 class ExpenseController extends Controller
@@ -69,26 +72,64 @@ class ExpenseController extends Controller
         }
 
         $refundAmount = $request->filled('refundAmount')
-            ? (float) $request->refundAmount
+            ? round((float) $request->refundAmount, 2)
             : (float) $expense->amount;
+
+        if ($refundAmount > ((float) $expense->amount + 0.005)) {
+            return response()->json([
+                'error' => 'Refund amount cannot exceed the original expense amount.',
+            ], 422);
+        }
 
         try {
             DB::beginTransaction();
 
-            $updates = [
+            // Preserve original payment_account_id on expenses so original outflow stays tied to its source account;
+            // record the refund inflow in payments against the chosen refund account (supports partial & cross-account refunds).
+            $refundAccountId = $request->filled('paymentAccountId')
+                ? (string) $request->paymentAccountId
+                : ($expense->payment_account_id ? (string) $expense->payment_account_id : null);
+
+            $expense->update([
                 'status' => 'reversed',
                 'refund_reason' => $request->reason,
                 'refund_amount' => $refundAmount,
                 'refunded_at' => now(),
                 'refunded_by' => $userId,
-            ];
+            ]);
 
-            // If user explicitly chose a refund payment account
-            if ($request->filled('paymentAccountId')) {
-                $updates['payment_account_id'] = $request->paymentAccountId;
+            $refundRef = 'EXPREV-' . $expense->id;
+            $alreadyRecorded = Payment::withoutGlobalScopes()
+                ->where('store_id', $expense->store_id)
+                ->where('payment_type', 'expense_refund')
+                ->where('reference', $refundRef)
+                ->exists();
+
+            if (!$alreadyRecorded && $refundAmount > 0) {
+                $refundAccount = $refundAccountId ? PaymentAccount::find($refundAccountId) : null;
+                $resolvedMethod = $refundAccount
+                    ? PharmacySaleService::normalizePaymentMethod($refundAccount->account_type ?: $refundAccount->account_name)
+                    : PharmacySaleService::normalizePaymentMethod($expense->payment_method);
+
+                Payment::create([
+                    'store_id' => $expense->store_id,
+                    'payment_type' => 'expense_refund',
+                    'direction' => 'in',
+                    'method' => $resolvedMethod,
+                    'payment_account_id' => $refundAccountId,
+                    'amount' => $refundAmount,
+                    'reference' => $refundRef,
+                    'created_by' => $userId ?: $expense->created_by,
+                ]);
             }
 
-            $expense->update($updates);
+            app(\App\Services\AccountingService::class)->postExpenseReversalJournal(
+                $expense,
+                $refundAmount,
+                $refundAccountId,
+                (string) $request->reason,
+                $userId ? (string) $userId : null
+            );
 
             DB::commit();
 
@@ -153,6 +194,20 @@ class ExpenseController extends Controller
                 'success' => false,
                 'error' => 'Forbidden: Only Store Owners and Admins are permitted to delete expenses.',
             ], 403);
+        }
+
+        $originalEntry = \App\Models\JournalEntry::where('store_id', $expense->store_id)
+            ->where('reference_type', 'expense')
+            ->where('reference_id', $expense->id)
+            ->where('event_key', 'expense_posted')
+            ->where('status', 'posted')
+            ->first();
+        if ($originalEntry) {
+            app(\App\Services\AccountingService::class)->reverseEntry(
+                (string) $originalEntry->id,
+                ($request->user()?->id ?? auth()->id()) ? (string) ($request->user()?->id ?? auth()->id()) : null,
+                "Expense deleted ({$expense->expense_type})"
+            );
         }
 
         $expense->delete();

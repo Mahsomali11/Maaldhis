@@ -1152,7 +1152,7 @@ export default function CreditRecordPage() {
                   <div>
                     <label className="block text-xs font-bold text-muted-foreground  capitalize tracking-wider mb-2">Amount to pay</label>
                     <div className="relative">
-                      <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-black">$</span>
+                      <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-black">{currentStore?.currency || 'KSh'}</span>
                       <input 
                         type="number" 
                         value={payAmount} 
@@ -1648,7 +1648,7 @@ export default function CreditRecordPage() {
                   <div>
                     <label className="block text-xs font-bold text-muted-foreground  capitalize tracking-wider mb-2">Amount <span className="text-destructive">*</span></label>
                     <div className="relative">
-                      <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-black">$</span>
+                      <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-black">{currentStore?.currency || 'KSh'}</span>
                       <input 
                         type="number" 
                         value={addAmount} 

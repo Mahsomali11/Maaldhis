@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useApp } from '@/context/AppContext';
 import { api as apiClient } from '@/api';
+import { extractPharmacyInvoiceNumber } from '@/lib/accounting';
 import PageHeader from '@/components/PageHeader';
 import {
   TrendingUp,
@@ -31,7 +32,7 @@ interface PaymentAccount {
 }
 
 export default function SalesReportPage() {
-  const { sales, saleItems, items: storeItems, customerDebts, customers, expenses, payments, currentStore, formatCurrency, user } = useApp();
+  const { sales, saleItems, pharmacySales, pharmacySaleItems, pharmacyBatches, pharmacyUnits, items: storeItems, customerDebts, customers, expenses, payments, currentStore, formatCurrency, user } = useApp();
   const [tab, setTab] = useState<'today' | 'month' | 'all'>('today');
   const [selectedAccountId, setSelectedAccountId] = useState<string | 'all'>('all');
   const [paymentAccounts, setPaymentAccounts] = useState<PaymentAccount[]>([]);
@@ -73,15 +74,143 @@ export default function SalesReportPage() {
     return map;
   }, [customers]);
 
+  const pharmacyBatchesById = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const b of pharmacyBatches || []) map.set(b.id, b);
+    return map;
+  }, [pharmacyBatches]);
+
+  const pharmacyUnitsByKey = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const u of pharmacyUnits || []) {
+      map.set(`${u.medicine_id}:${String(u.unit_name || '').toLowerCase()}`, u);
+    }
+    return map;
+  }, [pharmacyUnits]);
+
+  const pharmacyBaseCostByMedId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const u of pharmacyUnits || []) {
+      const unitCost = Number(u.cost_price || 0);
+      if (unitCost <= 0) continue;
+      const mult = Math.max(1, Number(u.multiplier_to_base || 1));
+      const baseCost = unitCost / mult;
+      if (u.is_base_unit || !map.has(u.medicine_id)) {
+        map.set(u.medicine_id, baseCost);
+      }
+    }
+    return map;
+  }, [pharmacyUnits]);
+
+  const paymentsLookup = useMemo(() => {
+    const salePaymentBySaleId = new Map<string, typeof payments[0]>();
+    const pharmPaymentByRef = new Map<string, typeof payments[0]>();
+    const debtCollectionsBySaleId = new Map<string, number>();
+    const returnRefundsBySaleId = new Map<string, number>();
+    const pharmDebtByInvoice = new Map<string, typeof customerDebts[0]>();
+
+    for (const d of customerDebts) {
+      if (d.sale_id) continue;
+      const inv = extractPharmacyInvoiceNumber(d.notes);
+      if (inv && !pharmDebtByInvoice.has(inv)) {
+        pharmDebtByInvoice.set(inv, d);
+      }
+    }
+
+    for (const p of payments) {
+      if (p.payment_type === 'pharmacy_sale' && p.reference) {
+        pharmPaymentByRef.set(String(p.reference), p);
+        continue;
+      }
+      if (!p.sale_id) continue;
+      const amt = Number(p.amount || 0);
+      if (p.payment_type === 'return' || p.direction === 'out' || amt < 0) {
+        returnRefundsBySaleId.set(
+          p.sale_id,
+          (returnRefundsBySaleId.get(p.sale_id) || 0) + Math.abs(amt)
+        );
+      } else if (p.payment_type === 'sale' && !salePaymentBySaleId.has(p.sale_id)) {
+        salePaymentBySaleId.set(p.sale_id, p);
+      } else if (p.payment_type === 'debt_collection') {
+        debtCollectionsBySaleId.set(
+          p.sale_id,
+          (debtCollectionsBySaleId.get(p.sale_id) || 0) + amt
+        );
+      }
+    }
+    return { salePaymentBySaleId, pharmPaymentByRef, debtCollectionsBySaleId, returnRefundsBySaleId, pharmDebtByInvoice };
+  }, [payments, customerDebts]);
+
+  // Unified Sales stream: Retail/Grocery POS sales + Pharmacy Dispensary sales
+  const unifiedSales = useMemo(() => {
+    const pharmMapped = (pharmacySales || []).map((ps: any) => {
+      const matchedPayment = ps.invoice_number ? paymentsLookup.pharmPaymentByRef.get(String(ps.invoice_number)) : undefined;
+      const resolvedAccId = ps.payment_account_id || matchedPayment?.payment_account_id || null;
+      const net = Number(ps.net_amount ?? ps.total_amount ?? 0);
+      const paid = Number(ps.paid_amount ?? 0);
+      const bal = Number(ps.balance_amount ?? Math.max(0, net - paid));
+      return {
+        id: ps.id,
+        store_id: ps.store_id,
+        receipt_no: ps.invoice_number,
+        customer_id: ps.patient_id || null,
+        staff_user_id: '',
+        sale_type: (bal > 0 ? (paid > 0 ? 'mixed' : 'credit') : (ps.payment_method || 'cash')) as any,
+        subtotal: Number(ps.total_amount ?? net),
+        discount: Number(ps.discount_amount ?? 0),
+        tax: 0,
+        total: net,
+        paid_amount: paid,
+        outstanding_amount: bal,
+        status: 'completed' as const,
+        payment_account_id: resolvedAccId,
+        sold_at: ps.created_at,
+        created_at: ps.created_at,
+        is_pharmacy_sale: true,
+        patient_name: ps.patient_name || 'Walk-in Patient',
+      };
+    });
+
+    return [...sales, ...pharmMapped].sort(
+      (a: any, b: any) => new Date(b.sold_at || b.created_at).getTime() - new Date(a.sold_at || a.created_at).getTime()
+    );
+  }, [sales, pharmacySales, paymentsLookup]);
+
   const saleItemsBySaleId = useMemo(() => {
-    const map = new Map<string, typeof saleItems>();
+    const map = new Map<string, any[]>();
     for (const si of saleItems) {
       const list = map.get(si.sale_id);
       if (list) list.push(si);
       else map.set(si.sale_id, [si]);
     }
+    for (const psi of pharmacySaleItems || []) {
+      const batch = psi.batch_id ? pharmacyBatchesById.get(psi.batch_id) : undefined;
+      const unit = pharmacyUnitsByKey.get(`${psi.medicine_id}:${String(psi.unit_name || '').toLowerCase()}`);
+      const fallbackBaseCost = pharmacyBaseCostByMedId.get(psi.medicine_id) || 0;
+      let unitCost = 0;
+      if (batch && Number(batch.cost_per_base_unit) > 0) {
+        unitCost = Number(batch.cost_per_base_unit) * Number(psi.multiplier_to_base || 1);
+      } else if (unit && Number(unit.cost_price) > 0) {
+        unitCost = Number(unit.cost_price);
+      } else if (fallbackBaseCost > 0) {
+        unitCost = fallbackBaseCost * Number(psi.multiplier_to_base || 1);
+      }
+      const mappedItem = {
+        id: psi.id,
+        sale_id: psi.pharmacy_sale_id,
+        item_id: psi.medicine_id,
+        item_name: `${psi.medicine_name}${psi.unit_name ? ` (${psi.unit_name})` : ''}${psi.batch_number && psi.batch_number !== 'N/A' ? ` • Batch ${psi.batch_number}` : ''}`,
+        quantity: Number(psi.quantity || 1),
+        cost_price: unitCost,
+        sell_price: Number(psi.unit_price || 0),
+        line_total: Number(psi.total_price ?? (Number(psi.quantity || 1) * Number(psi.unit_price || 0))),
+      };
+      const list = map.get(psi.pharmacy_sale_id);
+      if (list) list.push(mappedItem);
+      else map.set(psi.pharmacy_sale_id, [mappedItem]);
+    }
     return map;
-  }, [saleItems]);
+  }, [saleItems, pharmacySaleItems, pharmacyBatchesById, pharmacyUnitsByKey, pharmacyBaseCostByMedId]);
 
   const debtBySaleId = useMemo(() => {
     const map = new Map<string, typeof customerDebts[0]>();
@@ -91,26 +220,9 @@ export default function SalesReportPage() {
     return map;
   }, [customerDebts]);
 
-  const paymentsLookup = useMemo(() => {
-    const salePaymentBySaleId = new Map<string, typeof payments[0]>();
-    const debtCollectionsBySaleId = new Map<string, number>();
-    for (const p of payments) {
-      if (!p.sale_id) continue;
-      if (p.payment_type === 'sale' && !salePaymentBySaleId.has(p.sale_id)) {
-        salePaymentBySaleId.set(p.sale_id, p);
-      } else if (p.payment_type === 'debt_collection') {
-        debtCollectionsBySaleId.set(
-          p.sale_id,
-          (debtCollectionsBySaleId.get(p.sale_id) || 0) + Number(p.amount || 0)
-        );
-      }
-    }
-    return { salePaymentBySaleId, debtCollectionsBySaleId };
-  }, [payments]);
-
   // 1. Filter Sales strictly for the current store, completed (non-voided), and matching the date range
   const filteredSales = useMemo(() => {
-    return sales.filter(s => {
+    return unifiedSales.filter((s: any) => {
       if (s.store_id !== currentStore?.id || s.status === 'voided') return false;
       if (selectedAccountId !== 'all' && s.payment_account_id !== selectedAccountId) return false;
       const dateStr = s.sold_at || s.created_at;
@@ -119,7 +231,7 @@ export default function SalesReportPage() {
       if (tab === 'month') return d.getMonth() === currentMonth && d.getFullYear() === currentYear;
       return true; // 'all'
     });
-  }, [sales, currentStore?.id, selectedAccountId, tab, today, currentMonth, currentYear]);
+  }, [unifiedSales, currentStore?.id, selectedAccountId, tab, today, currentMonth, currentYear]);
 
   // Filter Operating Expenses for the same period
   const filteredExpenses = useMemo(() => {
@@ -145,9 +257,17 @@ export default function SalesReportPage() {
   }, [payments, currentStore?.id, selectedAccountId, tab, today, currentMonth, currentYear]);
 
   // Helper: Cash collected strictly at POS checkout for a sale (O(1) lookup)
-  const getSaleCheckoutCash = useCallback((sale: typeof sales[0]) => {
+  const getSaleCheckoutCash = useCallback((sale: any) => {
+    if (sale.is_pharmacy_sale) {
+      const pharmP = sale.receipt_no ? paymentsLookup.pharmPaymentByRef.get(String(sale.receipt_no)) : undefined;
+      if (pharmP) return Number(pharmP.amount || 0);
+      const pharmDebt = sale.receipt_no ? paymentsLookup.pharmDebtByInvoice.get(String(sale.receipt_no)) : undefined;
+      if (pharmDebt) return Math.max(0, Number(sale.total || 0) - Number(pharmDebt.original_amount || 0));
+      return Number(sale.paid_amount || 0);
+    }
+    const returnRefunds = paymentsLookup.returnRefundsBySaleId.get(sale.id) || 0;
     const saleP = paymentsLookup.salePaymentBySaleId.get(sale.id);
-    if (saleP) return Number(saleP.amount || 0);
+    if (saleP) return Math.max(0, Number(saleP.amount || 0) - returnRefunds);
 
     const debt = debtBySaleId.get(sale.id);
     if (debt) return Math.max(0, Number(sale.total || 0) - Number(debt.original_amount || 0));
@@ -309,9 +429,10 @@ export default function SalesReportPage() {
     }
   };
 
-  const handleOpenReceipt = (sale: typeof sales[0]) => {
+  const handleOpenReceipt = (sale: any) => {
     const items = saleItemsBySaleId.get(sale.id) || [];
-    const customer = sale.customer_id ? customersById.get(sale.customer_id) : undefined;
+    const customer = (sale.customer_id && customersById.get(sale.customer_id))
+      || (sale.patient_name ? { name: sale.patient_name, phone: '' } : undefined);
     const debt = debtBySaleId.get(sale.id);
     const acc = paymentAccounts.find(pa => pa.id === sale.payment_account_id);
 
@@ -320,7 +441,7 @@ export default function SalesReportPage() {
       items,
       customer,
       debt,
-      paymentMethod: acc ? acc.account_name : (sale.sale_type === 'cash' ? 'Cash' : 'Credit / Split'),
+      paymentMethod: acc ? acc.account_name : (sale.sale_type === 'cash' ? 'Cash' : (sale.sale_type || 'Cash')),
     });
   };
 

@@ -10,6 +10,7 @@ import {
   getSyncQueueCount,
   cacheRecord,
   cacheRecords,
+  replaceStoreCachedRecords,
   SyncQueueItem,
 } from './indexedDb';
 
@@ -300,7 +301,7 @@ export async function proactivelyCacheStore(storeId: string): Promise<void> {
       const data = await res.json();
       try {
         localStorage.setItem(`cached_store_data_${storeId}`, JSON.stringify(data));
-        if (Array.isArray(data.items)) await cacheRecords('items', data.items);
+        if (Array.isArray(data.items)) await replaceStoreCachedRecords('items', storeId, data.items);
         if (Array.isArray(data.customers)) await cacheRecords('customers', data.customers);
         if (Array.isArray(data.suppliers)) await cacheRecords('suppliers', data.suppliers);
         if (Array.isArray(data.expenses)) await cacheRecords('expenses', data.expenses);

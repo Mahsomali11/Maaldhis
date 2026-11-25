@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { router } from '@inertiajs/react';
 import PageHeader from '@/components/PageHeader';
-import { useApp } from '@/context/AppContext';
+import { useApp, getCsrfToken } from '@/context/AppContext';
 import { api as apiClient } from '@/api';
 import { cacheRecords } from '@/lib/offline/indexedDb';
 import { toast } from 'sonner';
@@ -424,12 +424,14 @@ export default function DentalCatalogPage() {
       if (editingItem) {
         let updatedViaApi = false;
         try {
+          const csrf = getCsrfToken();
           const res = await fetch(`/api/dental/items/${editingItem.id}`, {
             method: 'PUT',
             headers: {
               'Content-Type': 'application/json',
               'Accept': 'application/json',
               'X-Requested-With': 'XMLHttpRequest',
+              ...(csrf ? { 'X-XSRF-TOKEN': csrf } : {}),
             },
             credentials: 'same-origin',
             body: JSON.stringify(payload),
@@ -462,12 +464,14 @@ export default function DentalCatalogPage() {
       } else {
         let createdViaApi = false;
         try {
+          const csrf = getCsrfToken();
           const res = await fetch('/api/dental/items', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               'Accept': 'application/json',
               'X-Requested-With': 'XMLHttpRequest',
+              ...(csrf ? { 'X-XSRF-TOKEN': csrf } : {}),
             },
             credentials: 'same-origin',
             body: JSON.stringify(payload),

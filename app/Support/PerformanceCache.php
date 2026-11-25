@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\DB;
 use App\Models\Store;
 use App\Models\StaffAccount;
 use App\Models\SystemSetting;
+use App\Models\BusinessModel;
 
 class PerformanceCache
 {
@@ -60,6 +61,99 @@ class PerformanceCache
         unset(self::$requestMemo['system_branding']);
         try {
             Cache::forget('system_branding_settings');
+        } catch (\Throwable $e) {
+        }
+    }
+
+    /**
+     * Get cached active business models catalog for registration and store selection.
+     */
+    public static function getActiveBusinessModels(): array
+    {
+        return array_values(array_filter(
+            self::getAllBusinessModels(),
+            fn (array $m) => !empty($m['is_active'])
+        ));
+    }
+
+    /**
+     * Get all configured business models (active + inactive), seeded with system defaults if empty.
+     */
+    public static function getAllBusinessModels(): array
+    {
+        if (isset(self::$requestMemo['business_models_all'])) {
+            return self::$requestMemo['business_models_all'];
+        }
+
+        try {
+            $models = Cache::remember('business_models_all:v1', 3600, function () {
+                if (!\Illuminate\Support\Facades\Schema::hasTable('business_models')) {
+                    return BusinessModel::DEFAULT_MODELS;
+                }
+
+                BusinessModel::ensureDefaultsSeeded();
+
+                return BusinessModel::orderBy('sort_order')
+                    ->orderBy('name')
+                    ->get([
+                        'id', 'slug', 'name', 'description', 'badge_color',
+                        'default_landing_route', 'has_pharmacy_module', 'is_active',
+                        'is_system', 'sort_order',
+                    ])
+                    ->map(fn (BusinessModel $m) => [
+                        'id' => (string) $m->id,
+                        'slug' => (string) $m->slug,
+                        'name' => (string) $m->name,
+                        'description' => $m->description,
+                        'badge_color' => (string) ($m->badge_color ?: 'emerald'),
+                        'default_landing_route' => (string) ($m->default_landing_route ?: '/dashboard'),
+                        'has_pharmacy_module' => (bool) $m->has_pharmacy_module,
+                        'is_active' => (bool) $m->is_active,
+                        'is_system' => (bool) $m->is_system,
+                        'sort_order' => (int) $m->sort_order,
+                    ])
+                    ->all();
+            });
+
+            self::$requestMemo['business_models_all'] = $models;
+            return $models;
+        } catch (\Throwable $e) {
+            return BusinessModel::DEFAULT_MODELS;
+        }
+    }
+
+    /**
+     * Find an active business model by slug (or resolve default when empty).
+     */
+    public static function resolveActiveBusinessModel(?string $slug, bool $fallbackToDefault = false): ?array
+    {
+        $active = self::getActiveBusinessModels();
+        $clean = strtolower(trim((string) $slug));
+
+        if ($clean !== '') {
+            foreach ($active as $model) {
+                if (($model['slug'] ?? '') === $clean) {
+                    return $model;
+                }
+            }
+            return $fallbackToDefault ? ($active[0] ?? BusinessModel::DEFAULT_MODELS[0]) : null;
+        }
+
+        foreach ($active as $model) {
+            if (($model['slug'] ?? '') === 'standard_retail') {
+                return $model;
+            }
+        }
+
+        return $active[0] ?? BusinessModel::DEFAULT_MODELS[0];
+    }
+
+    public static function forgetBusinessModels(): void
+    {
+        unset(self::$requestMemo['business_models_all']);
+        try {
+            Cache::forget('business_models_all:v1');
+            Cache::forget('business_models_active:v1');
         } catch (\Throwable $e) {
         }
     }
@@ -151,6 +245,25 @@ class PerformanceCache
             self::$requestMemo[$memoKey] = $ctx;
             return $ctx;
         } catch (\Throwable $e) {
+            // Fallback: direct query without cache store to prevent premature logout or permission drop
+            try {
+                $ownedStoreIds = Store::where('owner_user_id', $userId)->pluck('id')->all();
+                if (!empty($ownedStoreIds)) {
+                    $fallback = [
+                        'role' => 'owner',
+                        'is_admin' => false,
+                        'is_super_admin' => false,
+                        'admin_role' => null,
+                        'is_owner' => true,
+                        'owned_store_ids' => $ownedStoreIds,
+                        'assigned_store_id' => null,
+                        'staff_roles_by_store' => [],
+                    ];
+                    self::$requestMemo[$memoKey] = $fallback;
+                    return $fallback;
+                }
+            } catch (\Throwable $_) {}
+
             return $default;
         }
     }

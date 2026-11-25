@@ -2,29 +2,63 @@ import PageHeader from '@/components/PageHeader';
 import { useEffect, useState } from 'react';
 import { api as apiClient } from '@/api';
 import { useAdmin } from '@/context/AdminContext';
-import { Search, CheckCircle, Pause, Trash2, Eye } from 'lucide-react';
+import { Search, CheckCircle, Pause, Trash2, Eye, Briefcase } from 'lucide-react';
+import { Link } from '@inertiajs/react';
 import { toast } from 'sonner';
+import { adminFetch } from '@/lib/adminApi';
+import { type BusinessModelOption, resolveBusinessModelMeta, useBusinessModels } from '@/hooks/useBusinessModels';
 
 export default function AdminStoresPage() {
   const { isSuperOwner } = useAdmin();
+  const { businessModels: activeModels } = useBusinessModels();
+  const [adminModels, setAdminModels] = useState<BusinessModelOption[]>([]);
   const [stores, setStores] = useState<any[]>([]);
   const [licenses, setLicenses] = useState<any[]>([]);
   const [search, setSearch] = useState('');
-  const [moduleFilter, setModuleFilter] = useState<'all' | 'standard_retail' | 'grocery_bulk' | 'dental_clinic'>('all');
+  const [moduleFilter, setModuleFilter] = useState<string>('all');
   const [loading, setLoading] = useState(true);
   const [selectedStore, setSelectedStore] = useState<any>(null);
   const [showDetail, setShowDetail] = useState(false);
 
+  const availableModels = adminModels.length > 0 ? adminModels : activeModels;
+
   useEffect(() => { loadData(); }, []);
 
   const loadData = async () => {
-    const [{ data: storeData }, { data: licData }] = await Promise.all([
+    const [{ data: storeData }, { data: licData }, adminModelRes] = await Promise.all([
       apiClient.from('stores').select('*, profiles!stores_owner_user_id_fkey(email, full_name, phone)').order('created_at', { ascending: false }),
       apiClient.from('licenses').select('*, plans(name)'),
+      adminFetch<BusinessModelOption[]>('/api/admin/business-models').catch(() => []),
     ]);
-    setStores(storeData || []);
-    setLicenses(licData || []);
+    setStores(Array.isArray(storeData) ? storeData : []);
+    setLicenses(Array.isArray(licData) ? licData : []);
+    if (Array.isArray(adminModelRes) && adminModelRes.length > 0) {
+      setAdminModels(adminModelRes);
+    }
     setLoading(false);
+  };
+
+  const updateStoreModule = async (store: any, newModule: string) => {
+    const matched = availableModels.find((m) => m.slug === newModule);
+    const isPharmacy = newModule === 'pharmacy' || Boolean(matched?.has_pharmacy_module);
+    const { error } = await apiClient
+      .from('stores')
+      .update({
+        business_type: newModule,
+        has_pharmacy_module: isPharmacy
+      } as any)
+      .eq('id', store.id);
+
+    if (error) {
+      toast.error('Failed to update store module');
+      return;
+    }
+
+    toast.success(`Updated "${store.store_name}" module to ${getModuleBadge(newModule).label}`);
+    setStores(prev => prev.map((s: any) => s.id === store.id ? { ...s, business_type: newModule, has_pharmacy_module: isPharmacy } : s));
+    if (selectedStore?.id === store.id) {
+      setSelectedStore((prev: any) => prev ? { ...prev, business_type: newModule, has_pharmacy_module: isPharmacy } : null);
+    }
   };
 
   // Owner-level license lookup: find license by owner_user_id
@@ -71,30 +105,14 @@ export default function AdminStoresPage() {
     return matchesSearch && matchesModule;
   });
 
-  const getModuleBadge = (businessType?: string) => {
-    if (businessType === 'dental_clinic') {
-      return { label: 'Dental Clinic', className: 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/30' };
-    }
-    if (businessType === 'grocery_bulk') {
-      return { label: 'Grocery / Bulk', className: 'bg-amber-500/20 text-amber-400 border border-amber-500/30' };
-    }
-    return { label: 'Standard Retail', className: 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/25' };
-  };
-
-  const updateStoreModule = async (store: any, newModule: 'standard_retail' | 'grocery_bulk' | 'dental_clinic') => {
-    const { error } = await apiClient
-      .from('stores')
-      .update({ business_type: newModule } as any)
-      .eq('id', store.id);
-    if (error) {
-      toast.error('Failed to update store module');
-      return;
-    }
-    toast.success(`Updated "${store.store_name}" module to ${getModuleBadge(newModule).label}`);
-    setStores(prev => prev.map((s: any) => s.id === store.id ? { ...s, business_type: newModule } : s));
-    if (selectedStore?.id === store.id) {
-      setSelectedStore((prev: any) => prev ? { ...prev, business_type: newModule } : null);
-    }
+  const getModuleBadge = (storeOrType?: any) => {
+    const businessType = typeof storeOrType === 'string' ? storeOrType : storeOrType?.business_type;
+    const hasPharmacy = typeof storeOrType === 'object' ? Boolean(storeOrType?.has_pharmacy_module) : false;
+    const meta = resolveBusinessModelMeta(availableModels, businessType, hasPharmacy);
+    return {
+      label: meta.name,
+      className: `border ${meta.badgeClass}`,
+    };
   };
 
   const getEffectiveLicenseStatus = (license: any): string => {
@@ -145,16 +163,26 @@ export default function AdminStoresPage() {
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
           <input type="text" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search stores..." className="w-full pl-10 pr-4 py-2 rounded-lg bg-card border border-border text-foreground text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-[hsl(145,63%,42%)]" />
         </div>
-        <select
-          value={moduleFilter}
-          onChange={e => setModuleFilter(e.target.value as any)}
-          className="px-3 py-2 rounded-lg bg-card border border-border text-foreground text-sm focus:outline-none focus:ring-1 focus:ring-[hsl(145,63%,42%)]"
-        >
-          <option value="all">All Modules ({stores.length})</option>
-          <option value="standard_retail">Standard Retail ({stores.filter((s: any) => !s.business_type || s.business_type === 'standard_retail').length})</option>
-          <option value="grocery_bulk">Grocery / Bulk ({stores.filter((s: any) => s.business_type === 'grocery_bulk').length})</option>
-          <option value="dental_clinic">Dental Clinic ({stores.filter((s: any) => s.business_type === 'dental_clinic').length})</option>
-        </select>
+        <div className="flex items-center gap-2 flex-wrap">
+          <select
+            value={moduleFilter}
+            onChange={e => setModuleFilter(e.target.value)}
+            className="px-3 py-2 rounded-lg bg-card border border-border text-foreground text-sm focus:outline-none focus:ring-1 focus:ring-[hsl(145,63%,42%)]"
+          >
+            <option value="all">All Modules ({stores.length})</option>
+            {availableModels.map((mod) => (
+              <option key={mod.slug} value={mod.slug}>
+                {mod.name} ({stores.filter((s: any) => (s.business_type || 'standard_retail') === mod.slug).length})
+              </option>
+            ))}
+          </select>
+          <Link
+            href="/admin/business-models"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-primary/15 text-primary text-xs font-semibold hover:bg-primary/25 transition-colors"
+          >
+            <Briefcase size={14} /> Manage Business Models
+          </Link>
+        </div>
       </div>
 
       <div className="bg-card rounded-xl border border-border overflow-hidden">
@@ -177,13 +205,15 @@ export default function AdminStoresPage() {
                     <td className="py-3 px-4">
                       <select
                         value={store.business_type || 'standard_retail'}
-                        onChange={e => updateStoreModule(store, e.target.value as any)}
+                        onChange={e => updateStoreModule(store, e.target.value)}
                         className={`px-2.5 py-1 rounded-full text-xs font-semibold cursor-pointer focus:outline-none ${modBadge.className}`}
                         title="Change Store Module / Business Type"
                       >
-                        <option value="standard_retail" className="bg-card text-foreground">Standard Retail</option>
-                        <option value="grocery_bulk" className="bg-card text-foreground">Grocery / Bulk</option>
-                        <option value="dental_clinic" className="bg-card text-foreground">Dental Clinic</option>
+                        {availableModels.map((mod) => (
+                          <option key={mod.slug} value={mod.slug} className="bg-card text-foreground">
+                            {mod.name}{!mod.is_active ? ' (Inactive)' : ''}
+                          </option>
+                        ))}
                       </select>
                     </td>
                     <td className="py-3 px-4 text-sm text-muted-foreground">{store.profiles?.email || '—'}</td>
@@ -221,15 +251,9 @@ export default function AdminStoresPage() {
             <div className="space-y-3 text-sm">
               <div className="flex justify-between items-center">
                 <span className="text-muted-foreground">Active Module</span>
-                <select
-                  value={selectedStore.business_type || 'standard_retail'}
-                  onChange={e => updateStoreModule(selectedStore, e.target.value as any)}
-                  className={`px-2.5 py-1 rounded-full text-xs font-semibold cursor-pointer focus:outline-none ${getModuleBadge(selectedStore.business_type).className}`}
-                >
-                  <option value="standard_retail" className="bg-card text-foreground">Standard Retail</option>
-                  <option value="grocery_bulk" className="bg-card text-foreground">Grocery / Bulk</option>
-                  <option value="dental_clinic" className="bg-card text-foreground">Dental Clinic</option>
-                </select>
+                <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${getModuleBadge(selectedStore).className}`}>
+                  {getModuleBadge(selectedStore).label}
+                </span>
               </div>
               <div className="flex justify-between"><span className="text-muted-foreground">Owner</span><span className="text-foreground">{selectedStore.profiles?.full_name || selectedStore.profiles?.email}</span></div>
               <div className="flex justify-between"><span className="text-muted-foreground">Email</span><span className="text-foreground">{selectedStore.profiles?.email}</span></div>

@@ -1,92 +1,35 @@
 import { useState, useMemo } from 'react';
 import { useApp } from '@/context/AppContext';
+import { buildStoreAccountTransactions } from '@/lib/accounting';
 import { X, ArrowDownRight, ArrowUpRight, Wallet, CalendarDays, Receipt } from 'lucide-react';
 import { format } from 'date-fns';
 
 export default function PaymentAccountLedger({ account, onClose }: { account: any, onClose: () => void }) {
-  const { sales, expenses, payments, formatCurrency } = useApp();
+  const { sales, pharmacySales, expenses, payments, customerDebts, currentStore, formatCurrency } = useApp();
   const [timeFilter, setTimeFilter] = useState<'today' | 'month' | 'year' | 'all'>('all');
 
   const now = new Date();
   
   const transactions = useMemo(() => {
-    const accSales = sales.filter(s => s.payment_account_id === account.id && s.status !== 'voided');
-    const accExpenses = expenses.filter(e => e.payment_account_id === account.id);
-    const accPayments = payments.filter(p => p.payment_account_id === account.id && (!p.sale_id || p.payment_type !== 'sale'));
-
-    const merged = [
-      ...accSales.map(s => ({
-        id: s.id,
-        date: new Date(s.sold_at),
-        type: 'Sale',
-        reference: s.receipt_no,
-        description: `Sale to ${s.customer_id ? 'Customer' : 'Walk-in'}`,
-        amount: Number(s.paid_amount) || 0,
-        isOutflow: false
-      })),
-      ...accExpenses.flatMap(e => {
-        const items = [{
-          id: e.id,
-          date: new Date(e.created_at),
-          type: 'Expense',
-          reference: '-',
-          description: e.expense_type + (e.status === 'reversed' ? ' (Reversed)' : '') + (e.note ? ` - ${e.note}` : ''),
-          amount: Number(e.amount) || 0,
-          isOutflow: true
-        }];
-
-        if (e.status === 'reversed') {
-          items.push({
-            id: `${e.id}_refund`,
-            date: new Date(e.refunded_at || e.created_at),
-            type: 'Expense Refund',
-            reference: 'REV',
-            description: `Refund: ${e.expense_type}${e.refund_reason ? ` (${e.refund_reason})` : ''}`,
-            amount: Number(e.refund_amount || e.amount) || 0,
-            isOutflow: false
-          });
-        }
-        return items;
-      }),
-      ...accPayments.map(p => {
-        let type = 'Debt Collection';
-        let description = 'Debt payment from Customer';
-        let isOutflow = p.direction === 'out';
-
-        if (p.payment_type === 'transfer') {
-          type = 'Transfer';
-          description = p.direction === 'in' ? 'Transfer In' : 'Transfer Out';
-        } else if (p.payment_type === 'dental_invoice' || p.payment_type === 'dental' || (p.reference && String(p.reference).startsWith('DEN-'))) {
-          type = 'Dental Treatment';
-          description = p.reference ? `Dental Invoice: ${p.reference}` : 'Dental Treatment Payment';
-          isOutflow = false;
-        } else if (p.payment_type === 'sale') {
-          type = 'Direct Sale';
-          description = p.reference ? `Payment for ${p.reference}` : 'Direct Sale Payment';
-          isOutflow = false;
-        }
-
-        return {
-          id: p.id,
-          date: new Date(p.created_at),
-          type,
-          reference: p.reference || '-',
-          description,
-          amount: Number(p.amount) || 0,
-          isOutflow
-        };
-      })
-    ];
+    const allTransactions = buildStoreAccountTransactions({
+      storeId: account.store_id || currentStore?.id,
+      accounts: [account],
+      payments: payments || [],
+      sales: sales || [],
+      pharmacySales: pharmacySales || [],
+      expenses: expenses || [],
+      customerDebts: customerDebts || [],
+    }).filter(t => t.accountId === account.id);
 
     // Filter by time
-    return merged.filter(t => {
+    return allTransactions.filter(t => {
       if (timeFilter === 'all') return true;
       if (timeFilter === 'today') return t.date.toDateString() === now.toDateString();
       if (timeFilter === 'month') return t.date.getMonth() === now.getMonth() && t.date.getFullYear() === now.getFullYear();
       if (timeFilter === 'year') return t.date.getFullYear() === now.getFullYear();
       return true;
-    }).sort((a, b) => b.date.getTime() - a.date.getTime());
-  }, [sales, expenses, account.id, timeFilter]);
+    });
+  }, [sales, pharmacySales, expenses, payments, customerDebts, currentStore?.id, account.id, account.store_id, account.account_type, timeFilter]);
 
   const inflow = transactions.filter(t => !t.isOutflow).reduce((s, t) => s + t.amount, 0);
   const outflow = transactions.filter(t => t.isOutflow).reduce((s, t) => s + t.amount, 0);

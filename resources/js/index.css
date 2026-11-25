@@ -100,3 +100,18 @@
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 }
+
+@media print {
+  aside,
+  .no-print {
+    display: none !important;
+  }
+  main {
+    overflow: visible !important;
+    height: auto !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+}

@@ -181,6 +181,15 @@ export default function StaffActivityDashboard({ staff, onClose }: Props) {
   };
   const getAccountName = (id: string) => paymentAccounts.find(p => p.id === id)?.account_name || id;
 
+  const isRestrictedStore = currentStore?.business_type === 'dental_clinic'
+    || currentStore?.business_type === 'dental'
+    || currentStore?.business_type === 'pharmacy'
+    || Boolean(currentStore?.has_pharmacy_module);
+
+  if (isRestrictedStore) {
+    return null;
+  }
+
   return (
     <div className="absolute inset-0 bg-background z-50 overflow-y-auto pb-12 flex flex-col animate-in slide-in-from-right-8 duration-300">
       {/* Header */}

@@ -54,7 +54,7 @@ class HandleInertiaRequests extends Middleware
                     'id', 'owner_user_id', 'store_name', 'store_code', 'location', 'phone',
                     'currency', 'logo_url', 'show_logo_on_receipt', 'receipt_thank_you_message',
                     'receipt_footer_text', 'receipt_template', 'primary_color', 'secondary_color',
-                    'country', 'tax_enabled', 'tax_rate', 'low_stock_threshold', 'business_type', 'created_at',
+                    'country', 'tax_enabled', 'tax_rate', 'low_stock_threshold', 'business_type', 'has_pharmacy_module', 'created_at',
                 ];
                 try {
                     if ($ctx['is_owner']) {
@@ -71,12 +71,26 @@ class HandleInertiaRequests extends Middleware
             }
         }
 
+        $activeStore = null;
+        $defaultLandingRoute = $is_admin ? '/admin/dashboard' : '/dashboard';
+        if ($user && !$is_admin) {
+            $activeStore = \App\Support\StoreAccessHelper::resolveActiveStore($request, $user, $ctx ?? null);
+            $defaultLandingRoute = \App\Support\StoreAccessHelper::getLandingRouteForStore($activeStore);
+            if ($activeStore && $request->hasSession()) {
+                $request->session()->put('active_store_id', $activeStore->id);
+            }
+        }
+
         $systemBranding = \App\Support\PerformanceCache::getSystemBranding();
+        $businessModels = \App\Support\PerformanceCache::getActiveBusinessModels();
 
         return [
             ...parent::share($request),
             'systemBranding' => $systemBranding,
+            'businessModels' => $businessModels,
             'initialStores' => $initialStores,
+            'activeStore' => $activeStore,
+            'defaultLandingRoute' => $defaultLandingRoute,
             'auth' => [
                 'user' => $user ? array_merge($user->only(['id', 'name', 'full_name', 'email', 'phone', 'created_at']), [
                     'full_name' => $user->full_name ?? $user->name,

@@ -2,7 +2,8 @@ import PageHeader from '@/components/PageHeader';
 import { useEffect, useState, useRef } from 'react';
 import { api as apiClient } from '@/api';
 import { toast } from 'sonner';
-import { Save, Upload, X, Globe, Image as ImageIcon, Type, Store, Loader2 } from 'lucide-react';
+import { Save, Upload, X, Globe, Image as ImageIcon, Type, Store, Loader2, Briefcase, ArrowRight } from 'lucide-react';
+import { Link } from '@inertiajs/react';
 import {
   clearPlatformNameCache,
   updateSystemBrandingCache,
@@ -495,6 +496,27 @@ export default function AdminSettingsPage() {
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Business Models Catalog Sync */}
+      <div className="bg-card rounded-xl border border-border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+            <Briefcase size={18} />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-foreground">Business Models & Registration Sync</h3>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Add, edit, or toggle business types (Standard Retail, Grocery, Dental, Pharmacy, and custom models) available on New User Registration.
+            </p>
+          </div>
+        </div>
+        <Link
+          href="/admin/business-models"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-primary/10 text-primary text-xs font-bold hover:bg-primary/20 transition-colors shrink-0"
+        >
+          Manage Business Models <ArrowRight size={14} />
+        </Link>
       </div>
 
       {/* Additional System Parameters (if any non-branding settings exist) */}

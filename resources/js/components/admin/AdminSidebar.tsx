@@ -2,7 +2,7 @@ import { router, usePage, Link } from '@inertiajs/react';
 import { useAdmin } from '@/context/AdminContext';
 import {
   LayoutDashboard, Store, KeyRound, CreditCard, DollarSign,
-  Users, Layers, BarChart3, HeadphonesIcon, Settings, LogOut, Shield, ChevronLeft, ChevronRight, Smartphone, ArrowLeftRight
+  Users, Layers, BarChart3, HeadphonesIcon, Settings, LogOut, Shield, ChevronLeft, ChevronRight, Smartphone, ArrowLeftRight, Briefcase
 } from 'lucide-react';
 import { useState } from 'react';
 import { useSystemBranding } from '@/hooks/usePlatformName';
@@ -10,6 +10,7 @@ import { useSystemBranding } from '@/hooks/usePlatformName';
 const navItems = [
   { label: 'Dashboard', icon: LayoutDashboard, path: '/admin/dashboard' },
   { label: 'Stores', icon: Store, path: '/admin/stores' },
+  { label: 'Business Models', icon: Briefcase, path: '/admin/business-models' },
   { label: 'Licenses', icon: KeyRound, path: '/admin/licenses' },
   { label: 'Subscriptions', icon: CreditCard, path: '/admin/subscriptions' },
   { label: 'Payments', icon: DollarSign, path: '/admin/payments' },

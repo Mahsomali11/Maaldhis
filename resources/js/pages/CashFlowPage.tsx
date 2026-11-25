@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useApp } from '@/context/AppContext';
 import { api as apiClient } from '@/api';
+import { buildStoreAccountTransactions } from '@/lib/accounting';
 import PageHeader from '@/components/PageHeader';
 import { DollarSign, Wallet, BarChart3, Plus, Minus, X, ArrowDownToLine, ArrowUpFromLine } from 'lucide-react';
 
@@ -12,7 +13,7 @@ interface PaymentAccount {
 }
 
 export default function CashFlowPage() {
-  const { sales, expenses, payments, cashMovements, addCashMovement, currentStore, formatCurrency } = useApp();
+  const { sales, pharmacySales, expenses, payments, customerDebts, cashMovements, addCashMovement, currentStore, formatCurrency } = useApp();
   const [openingCash, setOpeningCash] = useState(0);
   const [showCashIn, setShowCashIn] = useState(false);
   const [showCashOut, setShowCashOut] = useState(false);
@@ -36,9 +37,8 @@ export default function CashFlowPage() {
       });
   }, [currentStore?.id]);
 
-  const filterByDate = (dateString: string) => {
-    if (!dateString) return false;
-    const d = new Date(dateString);
+  const filterDateObj = (d: Date) => {
+    if (Number.isNaN(d.getTime())) return false;
     const now = new Date();
     if (tab === 'today') return d.toDateString() === now.toDateString();
     if (tab === 'month') return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
@@ -54,65 +54,114 @@ export default function CashFlowPage() {
     return true; // 'all'
   };
 
-  const filteredSales = sales.filter(s => s.store_id === currentStore?.id && filterByDate(s.sold_at));
-  const filteredExpenses = expenses.filter(e => e.store_id === currentStore?.id && filterByDate(e.created_at));
-  const filteredPayments = payments.filter(p => p.store_id === currentStore?.id && filterByDate(p.created_at));
+  const filterByDate = (dateString: string) => {
+    if (!dateString) return false;
+    return filterDateObj(new Date(dateString));
+  };
+
   const filteredCashMovements = cashMovements.filter(m => m.store_id === currentStore?.id && filterByDate(m.created_at));
 
-  // Dynamic breakdown by payment account
+  const periodTransactions = buildStoreAccountTransactions({
+    storeId: currentStore?.id,
+    accounts: paymentAccounts,
+    payments: payments || [],
+    sales: sales || [],
+    pharmacySales: pharmacySales || [],
+    expenses: expenses || [],
+    customerDebts: customerDebts || [],
+    dateFilter: filterDateObj,
+  });
+
+  const isReceiptCategory = (cat: string) => cat === 'sale' || cat === 'collection' || cat === 'clinical';
+
+  // Dynamic breakdown by payment account (canonical payments-first transactions)
   const salesByAccount = paymentAccounts.map(acc => {
-    const total = filteredPayments
-      .filter(p => (p.payment_type === 'sale' || p.payment_type === 'debt_collection' || p.payment_type === 'dental_invoice' || (p.reference && String(p.reference).startsWith('DEN-'))) && (p.payment_account_id === acc.id || p.method === acc.account_name))
-      .reduce((s, p) => s + p.amount, 0);
+    const total = periodTransactions
+      .filter(t => t.accountId === acc.id && isReceiptCategory(t.ledgerCategory) && !t.isOutflow)
+      .reduce((s, t) => s + t.amount, 0);
     return { account: acc, total };
   });
 
-  const totalSales = filteredSales.reduce((s, sale) => s + sale.paid_amount, 0);
-  
-  // Expenses breakdown by payment account (excluding reversed/refunded expenses)
-  const expensesByAccount = paymentAccounts.map(acc => {
-    const total = filteredExpenses
-      .filter(e => e.status !== 'reversed' && (e.payment_account_id === acc.id || e.payment_method === acc.account_name))
-      .reduce((s, e) => s + e.amount, 0);
+  const totalSales = periodTransactions
+    .filter(t => isReceiptCategory(t.ledgerCategory) && !t.isOutflow)
+    .reduce((s, t) => s + t.amount, 0);
+
+  const returnRefundsByAccount = paymentAccounts.map(acc => {
+    const total = periodTransactions
+      .filter(t => t.accountId === acc.id && t.ledgerCategory === 'return' && t.isOutflow)
+      .reduce((s, t) => s + t.amount, 0);
     return { account: acc, total };
   });
-  const totalExpensesAmount = filteredExpenses.filter(e => e.status !== 'reversed').reduce((s, e) => s + e.amount, 0);
-  const totalReversedExpenses = filteredExpenses.filter(e => e.status === 'reversed').reduce((s, e) => s + Number(e.refund_amount || e.amount), 0);
+
+  const expenseRefundsByAccount = paymentAccounts.map(acc => {
+    const total = periodTransactions
+      .filter(t => t.accountId === acc.id && t.ledgerCategory === 'expense_refund' && !t.isOutflow)
+      .reduce((s, t) => s + t.amount, 0);
+    return { account: acc, total };
+  });
+
+  // Expenses breakdown by payment account (actual cash/account outflows from original expenses)
+  const expensesByAccount = paymentAccounts.map(acc => {
+    const total = periodTransactions
+      .filter(t => t.accountId === acc.id && t.ledgerCategory === 'expense' && t.isOutflow)
+      .reduce((s, t) => s + t.amount, 0);
+    return { account: acc, total };
+  });
+  const totalExpensesAmount = periodTransactions
+    .filter(t => t.ledgerCategory === 'expense' && t.isOutflow)
+    .reduce((s, t) => s + t.amount, 0);
 
   const transfersInByAccount = paymentAccounts.map(acc => {
-    const total = filteredPayments
-      .filter(p => p.payment_type === 'transfer' && p.direction === 'in' && p.payment_account_id === acc.id)
-      .reduce((s, p) => s + p.amount, 0);
+    const total = periodTransactions
+      .filter(t => t.accountId === acc.id && t.ledgerCategory === 'transfer' && !t.isOutflow)
+      .reduce((s, t) => s + t.amount, 0);
     return { account: acc, total };
   });
 
   const transfersOutByAccount = paymentAccounts.map(acc => {
-    const total = filteredPayments
-      .filter(p => p.payment_type === 'transfer' && p.direction === 'out' && p.payment_account_id === acc.id)
-      .reduce((s, p) => s + p.amount, 0);
+    const total = periodTransactions
+      .filter(t => t.accountId === acc.id && t.ledgerCategory === 'transfer' && t.isOutflow)
+      .reduce((s, t) => s + t.amount, 0);
     return { account: acc, total };
   });
 
   const manualIn = filteredCashMovements.filter(m => m.direction === 'in').reduce((s, m) => s + m.amount, 0);
   const manualOut = filteredCashMovements.filter(m => m.direction === 'out').reduce((s, m) => s + m.amount, 0);
 
-  // Closing cash only counts "Cash" type accounts (excluding reversed expenses so cash is credited back)
-  const cashAccountSales = filteredPayments
-    .filter(p => (p.payment_type === 'sale' || p.payment_type === 'debt_collection' || p.payment_type === 'dental_invoice' || (p.reference && String(p.reference).startsWith('DEN-'))) && paymentAccounts.some(a => (p.payment_account_id === a.id || p.method === a.account_name) && a.account_type === 'Cash'))
-    .reduce((s, p) => s + p.amount, 0);
-  const cashExpenses = filteredExpenses
-    .filter(e => e.status !== 'reversed' && paymentAccounts.some(a => (e.payment_account_id === a.id || e.payment_method === a.account_name) && a.account_type === 'Cash'))
-    .reduce((s, e) => s + e.amount, 0);
-  
-  const cashTransfersIn = filteredPayments
-    .filter(p => p.payment_type === 'transfer' && p.direction === 'in' && paymentAccounts.some(a => p.payment_account_id === a.id && a.account_type === 'Cash'))
-    .reduce((s, p) => s + p.amount, 0);
-    
-  const cashTransfersOut = filteredPayments
-    .filter(p => p.payment_type === 'transfer' && p.direction === 'out' && paymentAccounts.some(a => p.payment_account_id === a.id && a.account_type === 'Cash'))
-    .reduce((s, p) => s + p.amount, 0);
+  const cashAccountIds = new Set(paymentAccounts.filter(a => a.account_type === 'Cash').map(a => a.id));
 
-  const closingCash = openingCash + cashAccountSales + manualIn + cashTransfersIn - cashExpenses - manualOut - cashTransfersOut;
+  // Closing cash only counts "Cash" type accounts (including expense refunds credited to Cash and excluding return refunds paid out of Cash)
+  const cashAccountSales = periodTransactions
+    .filter(t => cashAccountIds.has(t.accountId) && isReceiptCategory(t.ledgerCategory) && !t.isOutflow)
+    .reduce((s, t) => s + t.amount, 0);
+  const cashExpenseRefunds = periodTransactions
+    .filter(t => cashAccountIds.has(t.accountId) && t.ledgerCategory === 'expense_refund' && !t.isOutflow)
+    .reduce((s, t) => s + t.amount, 0);
+  const cashExpenses = periodTransactions
+    .filter(t => cashAccountIds.has(t.accountId) && t.ledgerCategory === 'expense' && t.isOutflow)
+    .reduce((s, t) => s + t.amount, 0);
+  const cashReturnRefunds = periodTransactions
+    .filter(t => cashAccountIds.has(t.accountId) && t.ledgerCategory === 'return' && t.isOutflow)
+    .reduce((s, t) => s + t.amount, 0);
+
+  const cashTransfersIn = periodTransactions
+    .filter(t => cashAccountIds.has(t.accountId) && t.ledgerCategory === 'transfer' && !t.isOutflow)
+    .reduce((s, t) => s + t.amount, 0);
+
+  const cashTransfersOut = periodTransactions
+    .filter(t => cashAccountIds.has(t.accountId) && t.ledgerCategory === 'transfer' && t.isOutflow)
+    .reduce((s, t) => s + t.amount, 0);
+
+  const closingCash =
+    openingCash +
+    cashAccountSales +
+    cashExpenseRefunds +
+    manualIn +
+    cashTransfersIn -
+    cashExpenses -
+    cashReturnRefunds -
+    manualOut -
+    cashTransfersOut;
 
   const handleCashMove = (direction: 'in' | 'out', e: React.FormEvent) => {
     e.preventDefault();
@@ -226,7 +275,7 @@ export default function CashFlowPage() {
             <div className="flex-1 w-full bg-muted/30 rounded-2xl p-6 border border-border/50">
               <p className="text-sm font-bold text-muted-foreground  capitalize tracking-wider mb-3">Opening Cash Drawer</p>
               <div className="relative flex items-center">
-                <span className="absolute left-4 text-muted-foreground font-black text-2xl">$</span>
+                <span className="absolute left-4 text-muted-foreground font-black text-2xl">{currentStore?.currency || 'KSh'}</span>
                 <input 
                   type="number" 
                   value={openingCash || ''} 
@@ -287,6 +336,16 @@ export default function CashFlowPage() {
                   bgColor="bg-success/10"
                 />
               )}
+              {expenseRefundsByAccount.filter(r => r.total > 0).map(({ account, total }) => (
+                <InfoCard 
+                  key={`expref-${account.id}`}
+                  icon={ArrowDownToLine} 
+                  label={`Expense Refund (${account.account_name})`} 
+                  value={formatCurrency(total)} 
+                  color="text-success"
+                  bgColor="bg-success/10"
+                />
+              ))}
               {transfersInByAccount.filter(t => t.total > 0).map(({ account, total }) => (
                 <InfoCard 
                   key={`trin-${account.id}`}
@@ -338,6 +397,16 @@ export default function CashFlowPage() {
                   bgColor="bg-destructive/10"
                 />
               )}
+              {returnRefundsByAccount.filter(r => r.total > 0).map(({ account, total }) => (
+                <InfoCard 
+                  key={`ret-${account.id}`}
+                  icon={getAccountIcon(account.account_type)} 
+                  label={`Return Refunds (${account.account_name})`} 
+                  value={formatCurrency(total)} 
+                  color="text-destructive"
+                  bgColor="bg-destructive/10"
+                />
+              ))}
               {transfersOutByAccount.filter(t => t.total > 0).map(({ account, total }) => (
                 <InfoCard 
                   key={`trout-${account.id}`}
@@ -374,7 +443,7 @@ export default function CashFlowPage() {
               <div>
                 <label className="block text-xs font-bold text-muted-foreground  capitalize tracking-wider mb-2">Amount <span className="text-destructive">*</span></label>
                 <div className="relative">
-                  <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-black">$</span>
+                  <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-black">{currentStore?.currency || 'KSh'}</span>
                   <input 
                     type="number" 
                     value={moveAmount} 

@@ -16,10 +16,22 @@ interface PaymentAccount {
   is_active: boolean;
 }
 
+const isServiceItem = (item?: { type?: string; is_service?: boolean } | null): boolean =>
+  item?.type === 'service' || Boolean(item?.is_service);
+
+function mapAccountTypeToPaymentMethod(accountType?: string | null): string {
+  const lower = String(accountType || '').toLowerCase();
+  if (lower.includes('mobile') || lower.includes('mpesa')) return 'mpesa';
+  if (lower.includes('bank')) return 'bank';
+  if (lower.includes('card')) return 'card';
+  return 'cash';
+}
+
 export default function StartSalePage() {
   const { items, cart, addToCart, removeFromCart, updateCartQuantity, updateCartUnit, clearCart, completeSale, customers, formatCurrency, currentStore, updateCartPrice, categories: allCategories, isLicenseActive } = useApp();
   const isGroceryMode = currentStore?.business_type === 'grocery_bulk';
   const [search, setSearch] = useState('');
+  const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
   const [showCheckoutMobile, setShowCheckoutMobile] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [paymentAccountId, setPaymentAccountId] = useState<string | null>(null);
@@ -45,17 +57,39 @@ export default function StartSalePage() {
 
   useEffect(() => {
     if (!currentStore) return;
+    let cancelled = false;
     apiClient
       .from('payment_accounts')
       .select('id, account_name, account_type, is_active')
       .eq('store_id', currentStore.id)
       .eq('is_active', true)
-      .then(({ data }) => {
+      .order('created_at', { ascending: true })
+      .then(async ({ data }) => {
+        if (cancelled) return;
         if (data && data.length > 0) {
           setPaymentAccounts(data);
           setPaymentAccountId(data[0].id);
+          return;
+        }
+        // Ensure a default Cash payment account exists so POS sales always post to an account ledger
+        const { data: created } = await apiClient
+          .from('payment_accounts')
+          .insert({
+            store_id: currentStore.id,
+            account_name: 'Cash',
+            account_type: 'Cash',
+            is_active: true,
+          } as any)
+          .select()
+          .single();
+        if (!cancelled && created?.id) {
+          setPaymentAccounts([created as PaymentAccount]);
+          setPaymentAccountId(created.id);
         }
       });
+    return () => {
+      cancelled = true;
+    };
   }, [currentStore?.id]);
 
   useEffect(() => {
@@ -80,7 +114,7 @@ export default function StartSalePage() {
         i =>
           i.store_id === currentStore?.id &&
           i.is_active &&
-          (i.is_service || i.quantity > 0)
+          (isServiceItem(i) || Number(i.quantity) > 0)
       ),
     [items, currentStore?.id]
   );
@@ -181,7 +215,7 @@ export default function StartSalePage() {
       i => i.store_id === currentStore.id && i.is_active && i.barcode === barcode
     );
     if (localFound) {
-      if (localFound.is_service || localFound.quantity > 0) {
+      if (isServiceItem(localFound) || Number(localFound.quantity) > 0) {
         addToCart(localFound, 1);
         toast.success(`Added ${localFound.name}`);
       } else {
@@ -201,7 +235,7 @@ export default function StartSalePage() {
         .maybeSingle();
 
       if (found) {
-        if (found.is_service || found.quantity > 0) {
+        if (isServiceItem(found) || Number(found.quantity) > 0) {
           addToCart(found, 1);
           toast.success(`Added ${found.name}`);
         } else {
@@ -238,7 +272,11 @@ export default function StartSalePage() {
     try {
       const paid = saleType === 'cash' ? cartTotal : parsedPaid;
       const effectiveType = saleType === 'cash' ? 'cash' : (paid > 0 ? (remainingDebt > 0 ? 'mixed' : 'cash') : 'credit');
-      const sale = await completeSale(effectiveType, selectedCustomer, paid, paymentAccountId);
+      const selectedAcc = paymentAccounts.find((pa) => pa.id === paymentAccountId);
+      const methodLabel = effectiveType === 'cash'
+        ? mapAccountTypeToPaymentMethod(selectedAcc?.account_type)
+        : undefined;
+      const sale = await completeSale(effectiveType, selectedCustomer, paid, paymentAccountId, methodLabel);
       if (sale) {
         toast.success('Sale completed!');
         navigate('/receipt/' + sale.id);
@@ -713,7 +751,7 @@ export default function StartSalePage() {
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search products by name or barcode..."
+                placeholder="Search products or services by name, code or barcode..."
                 className="w-full pl-10 pr-3 py-2.5 h-11 rounded-xl border border-border bg-card text-xs sm:text-sm font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-sm transition-all"
               />
             </div>
@@ -795,15 +833,22 @@ export default function StartSalePage() {
               <div className="w-24 h-24 rounded-full bg-muted/50 flex items-center justify-center mb-6">
                 <LayoutGrid size={32} className="opacity-50 text-foreground" />
               </div>
-              <p className="font-black text-foreground text-xl">No products found</p>
-              <p className="text-sm font-medium mt-2 max-w-sm text-center">Adjust your search query or select a different category to find products.</p>
+              <p className="font-black text-foreground text-xl">No products or services found</p>
+              <p className="text-sm font-medium mt-2 max-w-sm text-center">Adjust your search query or select a different category to find products or services.</p>
             </div>
           ) : (
             <div className={`grid gap-4 ${cart.length === 0 ? 'grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8' : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5'}`}>
               {filtered.map((item) => {
                 const inCart = cartByItemId.get(item.id);
-                // Placeholder image generator based on product name
-                const defaultImage = item.image_path || ("https://ui-avatars.com/api/?name=" + encodeURIComponent(item.name) + "&background=random&color=fff&size=200&bold=true");
+                const serviceItem = isServiceItem(item);
+                const rawImg = typeof item.image_path === 'string' ? item.image_path.trim() : '';
+                const hasValidImage = rawImg.length > 0 && !failedImageIds[item.id];
+                const initials = item.name
+                  .split(/\s+/)
+                  .filter(Boolean)
+                  .slice(0, 2)
+                  .map((w) => w[0]?.toUpperCase() || '')
+                  .join('') || 'IT';
 
                 return (
                   <button
@@ -811,13 +856,31 @@ export default function StartSalePage() {
                     onClick={() => addToCart(item, 1)}
                     className={`group flex flex-col bg-card rounded-3xl p-3 border hover:shadow-xl transition-all text-left relative overflow-hidden h-full ${inCart ? 'border-primary ring-2 ring-primary/20 shadow-md' : 'border-border/50 hover:border-primary/50'}`}
                   >
+                    {serviceItem && (
+                      <div className="absolute top-4 left-4 px-2 py-0.5 rounded-full bg-indigo-500/90 text-white text-[10px] font-bold tracking-wide z-10 shadow">
+                        Service
+                      </div>
+                    )}
                     {inCart && (
                       <div className="absolute top-4 right-4 min-w-[32px] h-8 px-2 rounded-full bg-primary text-primary-foreground text-xs font-black flex items-center justify-center z-10 shadow-lg animate-in zoom-in duration-200">
                         {inCart.quantity}
                       </div>
                     )}
                     <div className="w-full aspect-square bg-muted/20 rounded-2xl mb-4 flex items-center justify-center overflow-hidden border border-border/30">
-                      <img src={defaultImage} alt={item.name} loading="lazy" decoding="async" className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500" />
+                      {hasValidImage ? (
+                        <img
+                          src={rawImg}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          onError={() => setFailedImageIds((prev) => ({ ...prev, [item.id]: true }))}
+                          className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex flex-col items-center justify-center bg-primary/10 text-primary select-none">
+                          <span className="text-xl font-black tracking-tight">{initials}</span>
+                        </div>
+                      )}
                     </div>
                     <div className="flex flex-col flex-1 px-1">
                       <h4 className="font-bold text-foreground text-sm line-clamp-2 leading-tight mb-2 group-hover:text-primary transition-colors capitalize">{item.name}</h4>

@@ -11,6 +11,10 @@ use Inertia\Inertia;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Support\Str;
+use App\Support\StoreAccessHelper;
+use App\Support\PerformanceCache;
+use App\Support\ValidationHelper;
+use App\Services\RegistrationOtpService;
 
 class WebAuthController extends Controller
 {
@@ -25,8 +29,9 @@ class WebAuthController extends Controller
             'password' => ['required'],
         ]);
 
-        if (Auth::attempt($credentials)) {
+        if (Auth::attempt($credentials, $request->boolean('remember'))) {
             $request->session()->regenerate();
+            $request->session()->regenerateToken();
 
             $userId = Auth::id();
 
@@ -45,7 +50,19 @@ class WebAuthController extends Controller
                 ])->onlyInput('email');
             }
 
-            return Inertia::location('/dashboard');
+            $user = Auth::user();
+            PerformanceCache::forgetUserAccessContext((string) $userId);
+            $ctx = PerformanceCache::getUserAccessContext((string) $userId, $user->email ?? null);
+            $request->session()->forget('active_store_id');
+            $request->cookies->remove('active_store_id');
+            $activeStore = StoreAccessHelper::resolveActiveStore($request, $user, $ctx);
+            $targetRoute = StoreAccessHelper::getLandingRouteForStore($activeStore);
+
+            if ($request->header('X-Inertia')) {
+                return Inertia::location($targetRoute);
+            }
+
+            return redirect($targetRoute);
         }
 
         return back()->withErrors([
@@ -58,10 +75,28 @@ class WebAuthController extends Controller
     // ================================================================
     public function logout(Request $request)
     {
+        $userId = Auth::id();
         Auth::logout();
+        if ($userId) {
+            PerformanceCache::forgetUserAccessContext((string) $userId);
+        }
         $request->session()->invalidate();
         $request->session()->regenerateToken();
-        return redirect('/login');
+
+        \Illuminate\Support\Facades\Cookie::unqueue('active_store_id');
+        \Illuminate\Support\Facades\Cookie::unqueue('active_store_id', '/');
+        $forgetStoreCookie = cookie('active_store_id', '', -2628000, '/', null, false, false);
+        \Illuminate\Support\Facades\Cookie::queue($forgetStoreCookie);
+
+        if ($request->header('X-Inertia')) {
+            return Inertia::location('/login')->withCookie($forgetStoreCookie);
+        }
+
+        if ($request->expectsJson() && !$request->isMethod('GET')) {
+            return response()->json(['redirect' => '/login'])->withCookie($forgetStoreCookie);
+        }
+
+        return redirect('/login')->withCookie($forgetStoreCookie);
     }
 
     // ================================================================
@@ -77,6 +112,9 @@ class WebAuthController extends Controller
 
         if (Auth::attempt($credentials)) {
             $userId = Auth::id();
+
+            // Invalidate stale cached permissions immediately
+            \App\Support\PerformanceCache::forgetUserAccessContext((string) $userId);
 
             // Verify admin role
             $adminRow = DB::table('admin_roles')
@@ -95,7 +133,7 @@ class WebAuthController extends Controller
             }
 
             $request->session()->regenerate();
-            return Inertia::location('/admin/dashboard');
+            return redirect()->intended('/admin/dashboard');
         }
 
         return back()->withErrors([
@@ -111,32 +149,127 @@ class WebAuthController extends Controller
         Auth::logout();
         $request->session()->invalidate();
         $request->session()->regenerateToken();
-        return redirect('/admin/login');
+        \Illuminate\Support\Facades\Cookie::unqueue('active_store_id');
+        \Illuminate\Support\Facades\Cookie::unqueue('active_store_id', '/');
+        $forgetStoreCookie = cookie('active_store_id', '', -2628000, '/', null, false, false);
+        \Illuminate\Support\Facades\Cookie::queue($forgetStoreCookie);
+        return redirect('/admin/login')->withCookie($forgetStoreCookie);
+    }
+
+    // ================================================================
+    // REGISTRATION EMAIL OTP — SEND & VERIFY
+    // ================================================================
+    public function sendRegistrationOtp(Request $request, RegistrationOtpService $otpService)
+    {
+        $email = ValidationHelper::normalizeEmail($request->input('email'));
+        $request->merge(['email' => $email]);
+        $isResend = $request->boolean('resend');
+
+        $rules = [
+            'email' => ValidationHelper::emailRules(true, 'unique:users,email'),
+            'fullName' => 'nullable|string|max:255',
+        ];
+        if (!$isResend) {
+            $rules['fullName'] = 'required|string|max:255';
+            $rules['password'] = 'required|min:6';
+        }
+
+        $request->validate($rules);
+
+        $result = $otpService->sendOtp($email, (string) $request->input('fullName', ''), $isResend);
+        $status = $result['status'] ?? 200;
+
+        return response()->json($result, $status);
+    }
+
+    public function verifyRegistrationOtp(Request $request, RegistrationOtpService $otpService)
+    {
+        $email = ValidationHelper::normalizeEmail($request->input('email'));
+        $request->merge(['email' => $email]);
+
+        $request->validate([
+            'email' => ValidationHelper::emailRules(true, 'unique:users,email'),
+            'otp' => 'required|string',
+        ]);
+
+        $result = $otpService->verifyOtp($email, (string) $request->input('otp', ''));
+        if (empty($result['verified'])) {
+            return response()->json([
+                'verified' => false,
+                'message' => $result['message'],
+                'errors' => [
+                    'otp' => [$result['message']],
+                ],
+            ], $result['status'] ?? 422);
+        }
+
+        $request->session()->put('registration_verified_email', [
+            'email' => $email,
+            'token' => $result['verification_token'],
+            'verified_at' => now()->toIso8601String(),
+        ]);
+
+        return response()->json([
+            'verified' => true,
+            'email' => $email,
+            'verification_token' => $result['verification_token'],
+            'message' => 'Email verified successfully.',
+        ], 200);
     }
 
     // ================================================================
     // SIGNUP — /signup
     // ================================================================
-    public function signup(Request $request)
+    public function signup(Request $request, RegistrationOtpService $otpService)
     {
+        $email = ValidationHelper::normalizeEmail($request->input('email'));
+        $request->merge(['email' => $email]);
+
         $request->validate([
-            'email' => 'required|email|unique:users',
+            'email' => ValidationHelper::emailRules(true, 'unique:users,email'),
             'password' => 'required|min:6',
         ]);
+
+        $sessionVerified = $request->session()->get('registration_verified_email');
+        $token = $request->input('verification_token')
+            ?? ((is_array($sessionVerified) && ($sessionVerified['email'] ?? '') === $email) ? ($sessionVerified['token'] ?? null) : null);
+
+        $verifiedRecord = $otpService->findValidVerifiedRecord($email, is_string($token) ? $token : null);
+        if (!$verifiedRecord) {
+            $msg = 'Please verify your email address with the 6-digit verification code before creating an account.';
+            if ($request->expectsJson() && !$request->header('X-Inertia')) {
+                return response()->json(['message' => $msg, 'errors' => ['email' => [$msg]]], 422);
+            }
+            return back()->withErrors(['email' => $msg])->onlyInput('email');
+        }
 
         $data = $request->all();
         $options = $data['options']['data'] ?? [];
 
-        $user = User::create([
-            'email' => $request->email,
-            'password' => Hash::make($request->password),
-            'name' => $options['full_name'] ?? '',
-            'full_name' => $options['full_name'] ?? '',
-            'phone' => $options['phone'] ?? '',
-        ]);
+        $user = DB::transaction(function () use ($email, $request, $options, $verifiedRecord) {
+            $createdUser = User::create([
+                'email' => $email,
+                'password' => Hash::make($request->password),
+                'name' => $options['full_name'] ?? '',
+                'full_name' => $options['full_name'] ?? '',
+                'phone' => $options['phone'] ?? '',
+                'email_verified_at' => $verifiedRecord->verified_at ?? now(),
+            ]);
 
+            $verifiedRecord->delete();
+
+            return $createdUser;
+        });
+
+        $request->session()->forget('registration_verified_email');
         Auth::login($user);
         $request->session()->regenerate();
+        $request->session()->regenerateToken();
+        PerformanceCache::forgetUserAccessContext((string) $user->id);
+
+        if ($request->header('X-Inertia')) {
+            return Inertia::location('/dashboard');
+        }
 
         return redirect('/dashboard');
     }
@@ -144,40 +277,81 @@ class WebAuthController extends Controller
     // ================================================================
     // SIGNUP WITH STORE — /signup-with-store
     // ================================================================
-    public function signupWithStore(Request $request)
+    public function signupWithStore(Request $request, RegistrationOtpService $otpService)
     {
+        $email = ValidationHelper::normalizeEmail($request->input('email'));
+        $request->merge(['email' => $email]);
+
         $request->validate([
-            'email' => 'required|email|unique:users',
+            'email' => ValidationHelper::emailRules(true, 'unique:users,email'),
             'password' => 'required|min:6',
             'storeName' => 'required',
         ]);
 
-        $user = User::create([
-            'email' => $request->email,
-            'password' => Hash::make($request->password),
-            'name' => $request->fullName ?? '',
-            'full_name' => $request->fullName ?? '',
-            'phone' => $request->phone ?? '',
-        ]);
+        $sessionVerified = $request->session()->get('registration_verified_email');
+        $token = $request->input('verification_token')
+            ?? ((is_array($sessionVerified) && ($sessionVerified['email'] ?? '') === $email) ? ($sessionVerified['token'] ?? null) : null);
 
-        $rawBusinessType = $request->input('businessType', $request->input('business_type', 'standard_retail'));
-        $businessType = in_array($rawBusinessType, ['standard_retail', 'grocery_bulk', 'dental_clinic'], true)
-            ? $rawBusinessType
-            : 'standard_retail';
+        $verifiedRecord = $otpService->findValidVerifiedRecord($email, is_string($token) ? $token : null);
+        if (!$verifiedRecord) {
+            $msg = 'Please verify your email address with the 6-digit verification code before creating your account.';
+            if ($request->expectsJson() && !$request->header('X-Inertia')) {
+                return response()->json(['message' => $msg, 'errors' => ['email' => [$msg]]], 422);
+            }
+            return back()->withErrors(['email' => $msg])->onlyInput('email');
+        }
 
-        $store = \App\Models\Store::create([
-            'owner_user_id' => $user->id,
-            'store_name' => $request->storeName,
-            'phone' => $request->storePhone ?? '',
-            'location' => $request->storeLocation ?? '',
-            'currency' => $request->currency ?? 'KSh',
-            'business_type' => $businessType,
-        ]);
+        $rawBusinessType = $request->input('businessType', $request->input('business_type', ''));
+        $resolvedModel = PerformanceCache::resolveActiveBusinessModel(is_string($rawBusinessType) ? $rawBusinessType : null, false);
+        if (!$resolvedModel) {
+            $msg = 'Selected business model is invalid or inactive. Please choose an available business model.';
+            if ($request->expectsJson() && !$request->header('X-Inertia')) {
+                return response()->json(['message' => $msg, 'errors' => ['businessType' => [$msg]]], 422);
+            }
+            return back()->withErrors(['businessType' => $msg])->onlyInput('email', 'fullName', 'storeName');
+        }
+        $businessType = $resolvedModel['slug'];
+        $hasPharmacyModule = ($businessType === 'pharmacy') || !empty($resolvedModel['has_pharmacy_module']);
 
+        [$user, $store] = DB::transaction(function () use ($email, $request, $businessType, $hasPharmacyModule, $verifiedRecord) {
+            $createdUser = User::create([
+                'email' => $email,
+                'password' => Hash::make($request->password),
+                'name' => $request->fullName ?? '',
+                'full_name' => $request->fullName ?? '',
+                'phone' => $request->phone ?? '',
+                'email_verified_at' => $verifiedRecord->verified_at ?? now(),
+            ]);
+
+            $createdStore = \App\Models\Store::create([
+                'owner_user_id' => $createdUser->id,
+                'store_name' => $request->storeName,
+                'phone' => $request->storePhone ?? '',
+                'location' => $request->storeLocation ?? '',
+                'currency' => $request->currency ?? 'KSh',
+                'business_type' => $businessType,
+                'has_pharmacy_module' => $hasPharmacyModule,
+            ]);
+
+            $verifiedRecord->delete();
+
+            return [$createdUser, $createdStore];
+        });
+
+        $request->session()->forget('registration_verified_email');
         Auth::login($user);
         $request->session()->regenerate();
+        $request->session()->regenerateToken();
+        PerformanceCache::forgetUserAccessContext((string) $user->id);
+        $ctx = PerformanceCache::getUserAccessContext((string) $user->id, $user->email ?? null);
+        StoreAccessHelper::resolveActiveStore($request, $user, $ctx);
 
-        return redirect('/dashboard');
+        $targetRoute = StoreAccessHelper::getLandingRouteForStore($store);
+        if ($request->header('X-Inertia')) {
+            return Inertia::location($targetRoute);
+        }
+
+        return redirect($targetRoute);
     }
 
     // ================================================================

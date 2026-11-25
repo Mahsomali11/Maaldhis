@@ -9,6 +9,7 @@ use App\Models\Treatment;
 use App\Models\Appointment;
 use App\Models\DentalChart;
 use App\Models\Payment;
+use App\Models\PaymentAccount;
 use App\Models\Store;
 
 class PatientController extends Controller
@@ -19,10 +20,18 @@ class PatientController extends Controller
     public function showPage(Request $request, string $id)
     {
         $patient = $this->loadPatientWithRelations($id);
+        $storeId = $patient?->store_id ?? session('current_store_id');
+        $paymentAccounts = $storeId
+            ? PaymentAccount::where('store_id', $storeId)
+                ->where('is_active', true)
+                ->orderBy('account_name', 'asc')
+                ->get()
+            : collect();
 
         return Inertia::render('dental/PatientDetailsPage', [
             'patientId' => $id,
             'initialPatient' => $patient,
+            'initialPaymentAccounts' => $paymentAccounts,
         ]);
     }
 

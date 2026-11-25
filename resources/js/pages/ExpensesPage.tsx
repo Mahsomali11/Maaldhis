@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { toast } from 'sonner';
 import { useApp } from '@/context/AppContext';
+import { isPurchaseSettlementExpense, mapAccountToPaymentMethod } from '@/lib/accounting';
 import { api as apiClient } from '@/api';
 import PageHeader from '@/components/PageHeader';
 import {
@@ -21,7 +22,7 @@ import type { Expense } from '@/types';
 import { SearchableSelect } from '@/components/ui/searchable-select';
 
 export default function ExpensesPage() {
-  const { expenses, addExpense, refundExpense, updateExpense, deleteExpense, currentStore, formatCurrency, user } = useApp();
+  const { expenses, payments, addExpense, refundExpense, updateExpense, deleteExpense, currentStore, formatCurrency, user } = useApp();
   
   // Modals & form state
   const [showForm, setShowForm] = useState(false);
@@ -118,6 +119,7 @@ export default function ExpensesPage() {
 
     const inPeriod = expenses.filter(e => {
       if (e.store_id !== currentStore?.id) return false;
+      if (isPurchaseSettlementExpense(e)) return false;
       const d = new Date(e.created_at);
       if (tab === 'today') return d.toDateString() === todayStr;
       if (tab === 'month') return d.getMonth() === curMonth && d.getFullYear() === curYear;
@@ -171,6 +173,8 @@ export default function ExpensesPage() {
     if (isSubmitting) return;
     setIsSubmitting(true);
     try {
+      const selectedAcc = paymentAccounts.find(a => a.id === paymentAccountId);
+      const resolvedMethod = selectedAcc ? mapAccountToPaymentMethod(selectedAcc) : method;
       await addExpense({
         store_id: currentStore?.id || '',
         expense_type: type,
@@ -178,7 +182,7 @@ export default function ExpensesPage() {
         note,
         employee_user_id: user?.id || null,
         employee_name: user?.full_name,
-        payment_method: method,
+        payment_method: resolvedMethod,
         payment_account_id: paymentAccountId,
         created_by: user?.id || '',
       });
@@ -1108,8 +1112,17 @@ export default function ExpensesPage() {
                   <span className="font-black text-amber-600 dark:text-amber-400">+{formatCurrency(Number(viewAuditTarget.refund_amount || viewAuditTarget.amount))}</span>
                 </div>
                 <div className="flex justify-between text-xs">
-                  <span className="text-muted-foreground font-semibold">Account Credited:</span>
+                  <span className="text-muted-foreground font-semibold">Original Account:</span>
                   <span className="font-semibold text-foreground">{getAccountName(viewAuditTarget.payment_account_id)}</span>
+                </div>
+                <div className="flex justify-between text-xs">
+                  <span className="text-muted-foreground font-semibold">Account Credited:</span>
+                  <span className="font-semibold text-foreground">
+                    {getAccountName(
+                      (payments || []).find(p => p.reference === `EXPREV-${viewAuditTarget.id}`)?.payment_account_id ||
+                      viewAuditTarget.payment_account_id
+                    )}
+                  </span>
                 </div>
               </div>
 

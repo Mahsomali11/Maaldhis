@@ -35,5 +35,10 @@ class Doctor extends Model
     {
         return $this->hasMany(Appointment::class, 'doctor_id');
     }
+
+    public function prescriptions()
+    {
+        return $this->hasMany(Prescription::class, 'doctor_id')->orderBy('created_at', 'desc');
+    }
 }
 

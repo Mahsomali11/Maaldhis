@@ -3,22 +3,115 @@ import { useEffect, useState, useCallback, useMemo } from 'react';
 import { api as apiClient } from '@/api';
 import { useAdmin } from '@/context/AdminContext';
 import { toast } from 'sonner';
-import { Plus, Search, RefreshCw, Users, Store, Trash2 } from 'lucide-react';
+import {
+  Plus, Search, RefreshCw, Users, Store, Trash2, History,
+  CreditCard, AlertTriangle, CheckCircle2, Clock, TrendingUp, Calendar, X, DollarSign
+} from 'lucide-react';
 import { format, addDays, addMonths, addYears, differenceInDays } from 'date-fns';
 import { SearchableSelect } from '@/components/ui/searchable-select';
+import { adminFetch } from '@/lib/adminApi';
+import { resolveBusinessModelMeta, useBusinessModels } from '@/hooks/useBusinessModels';
+
+type BillingStatus = 'paid' | 'credit' | 'warning_extend';
+
+interface LicenseAuditSummary {
+  payments_count: number;
+  extensions_count: number;
+  upgrades_count: number;
+  paid_extensions_count: number;
+  credit_extensions_count: number;
+  warning_extensions_count: number;
+  total_paid_amount: number;
+  last_billing_status?: BillingStatus | null;
+  last_event_at?: string | null;
+}
+
+interface LicenseAuditEvent {
+  id: string;
+  source: string;
+  event_type: 'extension' | 'upgrade' | 'payment' | string;
+  action: string;
+  title: string;
+  billing_status?: BillingStatus | null;
+  amount?: number | null;
+  old_plan_name?: string | null;
+  new_plan_name?: string | null;
+  old_expiry_date?: string | null;
+  new_expiry_date?: string | null;
+  duration_label?: string | null;
+  notes?: string | null;
+  reference_number?: string | null;
+  store_name?: string | null;
+  actor_name?: string | null;
+  status?: string;
+  created_at: string;
+}
+
+const BILLING_STATUS_OPTIONS: Array<{
+  value: BillingStatus;
+  label: string;
+  description: string;
+  badgeClass: string;
+  cardActiveClass: string;
+}> = [
+  {
+    value: 'paid',
+    label: 'Paid',
+    description: 'Payment received & recorded',
+    badgeClass: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+    cardActiveClass: 'border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/40',
+  },
+  {
+    value: 'credit',
+    label: 'Credit',
+    description: 'Unpaid / recorded as credit debt',
+    badgeClass: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
+    cardActiveClass: 'border-amber-500 bg-amber-500/10 ring-1 ring-amber-500/40',
+  },
+  {
+    value: 'warning_extend',
+    label: 'Warning Extend',
+    description: 'Grace extension without payment yet',
+    badgeClass: 'bg-rose-500/15 text-rose-400 border-rose-500/30',
+    cardActiveClass: 'border-rose-500 bg-rose-500/10 ring-1 ring-rose-500/40',
+  },
+];
+
+function renderBillingBadge(status?: string | null) {
+  if (!status) return null;
+  const opt = BILLING_STATUS_OPTIONS.find((o) => o.value === status);
+  if (!opt) {
+    return (
+      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border bg-muted text-muted-foreground border-border">
+        {status.replace('_', ' ')}
+      </span>
+    );
+  }
+  return (
+    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border ${opt.badgeClass}`}>
+      {opt.label}
+    </span>
+  );
+}
 
 export default function AdminLicensesPage() {
   const { admin, isSuperOwner } = useAdmin();
+  const { businessModels } = useBusinessModels();
   const [licenses, setLicenses] = useState<any[]>([]);
   const [allStores, setAllStores] = useState<any[]>([]);
   const [profiles, setProfiles] = useState<any[]>([]);
   const [plans, setPlans] = useState<any[]>([]);
+  const [auditSummaries, setAuditSummaries] = useState<Record<string, LicenseAuditSummary>>({});
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
   const [showExtend, setShowExtend] = useState<any>(null);
   const [showChangePlan, setShowChangePlan] = useState<any>(null);
   const [showDetail, setShowDetail] = useState<any>(null);
+  const [showHistory, setShowHistory] = useState<any>(null);
+  const [historyData, setHistoryData] = useState<{ summary: LicenseAuditSummary; events: LicenseAuditEvent[] } | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'extension' | 'payment' | 'upgrade'>('all');
   const [form, setForm] = useState({ owner_user_id: '', plan_id: '', duration: '30' });
 
   // Extend modal state
@@ -29,6 +122,10 @@ export default function AdminLicensesPage() {
   const [extendExactDate, setExtendExactDate] = useState('');
   const [extendStartFrom, setExtendStartFrom] = useState<'expiry' | 'today' | 'custom'>('expiry');
   const [extendCustomStart, setExtendCustomStart] = useState('');
+  const [extendBillingStatus, setExtendBillingStatus] = useState<'' | BillingStatus>('');
+  const [extendAmount, setExtendAmount] = useState('');
+  const [extendNotes, setExtendNotes] = useState('');
+  const [extendSubmitting, setExtendSubmitting] = useState(false);
 
   // Change plan modal state
   const [changePlanId, setChangePlanId] = useState('');
@@ -37,18 +134,24 @@ export default function AdminLicensesPage() {
   const [changePlanMonths, setChangePlanMonths] = useState('1');
   const [changePlanYears, setChangePlanYears] = useState('0');
   const [changePlanExactDate, setChangePlanExactDate] = useState('');
+  const [changePlanBillingStatus, setChangePlanBillingStatus] = useState<'' | BillingStatus>('');
+  const [changePlanAmount, setChangePlanAmount] = useState('');
+  const [changePlanNotes, setChangePlanNotes] = useState('');
+  const [changePlanSubmitting, setChangePlanSubmitting] = useState(false);
 
   const loadData = useCallback(async () => {
-    const [{ data: lic }, { data: st }, { data: pl }, { data: prof }] = await Promise.all([
+    const [{ data: lic }, { data: st }, { data: pl }, { data: prof }, summaryPayload] = await Promise.all([
       apiClient.from('licenses').select('*, plans(name)').order('created_at', { ascending: false }),
-      apiClient.from('stores').select('id, store_name, owner_user_id, business_type'),
+      apiClient.from('stores').select('id, store_name, owner_user_id, business_type, has_pharmacy_module'),
       apiClient.from('plans').select('*').eq('is_active', true),
       apiClient.from('profiles').select('id, email, full_name'),
+      adminFetch<{ summaries: Record<string, LicenseAuditSummary> }>('/api/admin/licenses/audit-summaries').catch(() => ({ summaries: {} })),
     ]);
-    setLicenses(lic || []);
-    setAllStores(st || []);
-    setPlans(pl || []);
-    setProfiles(prof || []);
+    setLicenses(Array.isArray(lic) ? lic : []);
+    setAllStores(Array.isArray(st) ? st : []);
+    setPlans(Array.isArray(pl) ? pl : []);
+    setProfiles(Array.isArray(prof) ? prof : []);
+    setAuditSummaries(summaryPayload?.summaries && typeof summaryPayload.summaries === 'object' ? summaryPayload.summaries : {});
     setLoading(false);
   }, []);
 
@@ -266,9 +369,31 @@ export default function AdminLicensesPage() {
     };
   }, [showExtend, extendMode, extendDays, extendMonths, extendYears, extendExactDate, extendStartFrom, extendCustomStart, getDaysLeft]);
 
+  const openHistoryModal = async (lic: any) => {
+    setShowHistory(lic);
+    setHistoryFilter('all');
+    setHistoryData(null);
+    setHistoryLoading(true);
+    try {
+      const payload = await adminFetch<{ summary: LicenseAuditSummary; events: LicenseAuditEvent[] }>(
+        `/api/admin/licenses/${lic.id}/history`
+      );
+      setHistoryData(payload);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to load license history');
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
   const extendLicense = async () => {
     if (!showExtend || !admin || !computeExtendPreview) return;
-    const { currentExpiry, newExpiry } = computeExtendPreview;
+    if (!extendBillingStatus) {
+      toast.error('Please select a billing status: Paid, Credit, or Warning Extend.');
+      return;
+    }
+
+    const { currentExpiry, newExpiry, durationLabel } = computeExtendPreview;
     const isCurrentlyExpired = getDaysLeft(currentExpiry) < 0;
     const minValidDate = isCurrentlyExpired ? format(new Date(), 'yyyy-MM-dd') : currentExpiry;
 
@@ -277,34 +402,34 @@ export default function AdminLicensesPage() {
       return;
     }
 
+    setExtendSubmitting(true);
     try {
-      const [{ error: updateLicenseErr }, { error: updateSubErr }] = await Promise.all([
-        apiClient.from('licenses')
-          .update({ expiry_date: newExpiry, status: 'active' } as any)
-          .eq('id', showExtend.id),
-        apiClient.from('subscriptions')
-          .update({ end_date: newExpiry, status: 'active' } as any)
-          .eq('owner_user_id', showExtend.owner_user_id),
-      ]);
+      const result = await adminFetch<{ license: any; history: { summary: LicenseAuditSummary; events: LicenseAuditEvent[] } }>(
+        `/api/admin/licenses/${showExtend.id}/extend`,
+        {
+          method: 'POST',
+          body: {
+            new_expiry_date: newExpiry,
+            billing_status: extendBillingStatus,
+            amount: extendAmount.trim() !== '' ? parseFloat(extendAmount) : null,
+            duration_label: durationLabel || null,
+            notes: extendNotes.trim() || null,
+          },
+        }
+      );
 
-      if (updateLicenseErr || updateSubErr) {
-        toast.error(`Failed to extend license: ${updateLicenseErr?.message || updateSubErr?.message}`);
-        return;
+      const statusLabel = BILLING_STATUS_OPTIONS.find((o) => o.value === extendBillingStatus)?.label || extendBillingStatus;
+      toast.success(`License extended to ${newExpiry} (${statusLabel})`);
+      if (showHistory && showHistory.id === showExtend.id && result?.history) {
+        setHistoryData(result.history);
+        setShowHistory(result.license || showHistory);
       }
-
-      await apiClient.from('license_extension_logs').insert({
-        store_id: getOwnerStores(showExtend)[0]?.id || showExtend.store_id || '00000000-0000-0000-0000-000000000000',
-        admin_id: admin.id,
-        action: 'extension_applied',
-        old_expiry_date: currentExpiry,
-        new_expiry_date: newExpiry,
-      } as any);
-
-      toast.success(`License extended to ${newExpiry}`);
       setShowExtend(null);
-      loadData();
+      await loadData();
     } catch (err: any) {
-      toast.error(err.message || 'Failed to extend license');
+      toast.error(err?.message || 'Failed to extend license');
+    } finally {
+      setExtendSubmitting(false);
     }
   };
 
@@ -316,7 +441,7 @@ export default function AdminLicensesPage() {
 
     let newExpiry: string;
     if (changePlanExpiryMode === 'custom_date') {
-      newExpiry = changePlanExactDate || showChangePlan.expiry_date;
+      newExpiry = changePlanExactDate || formatDateStr(showChangePlan.expiry_date);
     } else if (changePlanExpiryMode === 'custom_duration') {
       let result = new Date();
       const d = parseInt(changePlanDays) || 0;
@@ -335,7 +460,7 @@ export default function AdminLicensesPage() {
     return {
       currentPlan: showChangePlan.plans?.name || '—',
       newPlan: newPlan.name,
-      currentExpiry: showChangePlan.expiry_date,
+      currentExpiry: formatDateStr(showChangePlan.expiry_date),
       newExpiry,
       owner: ownerProfile?.full_name || ownerProfile?.email || '—',
     };
@@ -346,40 +471,33 @@ export default function AdminLicensesPage() {
     const newPlan = plans.find((p: any) => p.id === changePlanId);
     if (!newPlan) return;
 
-    const [{ error: licenseError }, { error: subError }] = await Promise.all([
-      apiClient.from('licenses').update({
-        plan_id: changePlanId,
-        max_users: newPlan.max_users,
-        max_devices: newPlan.max_devices,
-        features_enabled: newPlan.features || {},
-        expiry_date: computeChangePlanPreview.newExpiry,
-        status: 'active',
-      } as any).eq('id', showChangePlan.id),
-      apiClient.from('subscriptions').update({
-        plan_id: changePlanId,
-        end_date: computeChangePlanPreview.newExpiry,
-        status: 'active',
-      } as any).eq('owner_user_id', showChangePlan.owner_user_id),
-    ]);
+    setChangePlanSubmitting(true);
+    try {
+      const result = await adminFetch<{ license: any; history: { summary: LicenseAuditSummary; events: LicenseAuditEvent[] } }>(
+        `/api/admin/licenses/${showChangePlan.id}/change-plan`,
+        {
+          method: 'POST',
+          body: {
+            plan_id: changePlanId,
+            new_expiry_date: computeChangePlanPreview.newExpiry,
+            billing_status: changePlanBillingStatus || null,
+            amount: changePlanAmount.trim() !== '' ? parseFloat(changePlanAmount) : null,
+            notes: changePlanNotes.trim() || null,
+          },
+        }
+      );
 
-    if (licenseError || subError) {
-      toast.error('Failed to change owner plan');
-    } else {
-      await apiClient.from('audit_logs').insert({
-        admin_user_id: admin.id,
-        action: 'license_plan_changed',
-        entity_type: 'license',
-        entity_id: showChangePlan.id,
-        details: {
-          old_plan_id: showChangePlan.plan_id,
-          new_plan_id: changePlanId,
-          owner_user_id: showChangePlan.owner_user_id,
-          new_expiry: computeChangePlanPreview.newExpiry,
-        },
-      } as any);
       toast.success(`Plan changed to ${newPlan.name}`);
+      if (showHistory && showHistory.id === showChangePlan.id && result?.history) {
+        setHistoryData(result.history);
+        setShowHistory(result.license || showHistory);
+      }
       setShowChangePlan(null);
-      loadData();
+      await loadData();
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to change owner plan');
+    } finally {
+      setChangePlanSubmitting(false);
     }
   };
 
@@ -415,6 +533,9 @@ export default function AdminLicensesPage() {
     // Requirement 1: If current_expiry < now() (already expired), automatically default Start From to TODAY
     setExtendStartFrom(isExpired ? 'today' : 'expiry');
     setExtendCustomStart('');
+    setExtendBillingStatus('');
+    setExtendAmount('');
+    setExtendNotes('');
   };
 
   const openChangePlanModal = (lic: any) => {
@@ -425,6 +546,9 @@ export default function AdminLicensesPage() {
     setChangePlanMonths('1');
     setChangePlanYears('0');
     setChangePlanExactDate('');
+    setChangePlanBillingStatus('');
+    setChangePlanAmount('');
+    setChangePlanNotes('');
   };
 
   if (loading) return <div className="flex items-center justify-center h-64">
@@ -447,7 +571,7 @@ export default function AdminLicensesPage() {
         <table className="w-full">
           <thead>
             <tr className="border-b border-border">
-              {['License Key', 'Owner', 'Email', 'Plan', 'Module', 'Start', 'Expiry', 'Days Left', 'Stores', 'Status', 'Actions'].map(h => (
+              {['License Key', 'Owner', 'Email', 'Plan', 'Module', 'Start', 'Expiry', 'Days Left', 'Stores', 'Audit Summary', 'Status', 'Actions'].map(h => (
                 <th key={h} className="text-left py-3 px-4 text-xs font-medium text-muted-foreground  capitalize">{h}</th>
               ))}
             </tr>
@@ -458,7 +582,9 @@ export default function AdminLicensesPage() {
               const effectiveStatus = getEffectiveStatus(lic);
               const owner = getOwnerProfile(lic);
               const ownerStores = getOwnerStores(lic);
-              const primaryModule = ownerStores[0]?.business_type || 'standard_retail';
+              const primaryStore = ownerStores[0];
+              const primaryMeta = resolveBusinessModelMeta(businessModels, primaryStore?.business_type, primaryStore?.has_pharmacy_module);
+              const summary = auditSummaries[lic.id];
               return (
                 <tr key={lic.id} className="border-b border-border last:border-0 hover:bg-muted/50">
                   <td className="py-3 px-4 text-sm text-foreground font-mono">{lic.license_key}</td>
@@ -466,14 +592,8 @@ export default function AdminLicensesPage() {
                   <td className="py-3 px-4 text-sm text-muted-foreground">{owner?.email || '—'}</td>
                   <td className="py-3 px-4 text-sm text-muted-foreground">{lic.plans?.name || '—'}</td>
                   <td className="py-3 px-4">
-                    <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${
-                      primaryModule === 'dental_clinic'
-                        ? 'bg-cyan-500/20 text-cyan-400'
-                        : primaryModule === 'grocery_bulk'
-                          ? 'bg-amber-500/20 text-amber-400'
-                          : 'bg-emerald-500/15 text-emerald-400'
-                    }`}>
-                      {primaryModule === 'dental_clinic' ? 'Dental Clinic' : primaryModule === 'grocery_bulk' ? 'Grocery / Bulk' : 'Standard Retail'}
+                    <span className={`px-2 py-0.5 rounded-full text-xs font-medium border ${primaryMeta.badgeClass}`}>
+                      {primaryMeta.name}
                     </span>
                   </td>
                   <td className="py-3 px-4 text-sm text-muted-foreground">{formatDateStr(lic.start_date)}</td>
@@ -492,6 +612,25 @@ export default function AdminLicensesPage() {
                       <span>{ownerStores.length}</span>
                     </button>
                   </td>
+                  <td className="py-3 px-4">
+                    <button
+                      type="button"
+                      onClick={() => openHistoryModal(lic)}
+                      className="flex flex-wrap items-center gap-1 text-[11px] hover:opacity-80 transition-opacity text-left"
+                      title="View payments, extensions & upgrade history"
+                    >
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-medium">
+                        Pay: {summary?.payments_count ?? 0}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-400 font-medium">
+                        Ext: {summary?.extensions_count ?? 0}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-400 font-medium">
+                        Upg: {summary?.upgrades_count ?? 0}
+                      </span>
+                      {summary?.last_billing_status && renderBillingBadge(summary.last_billing_status)}
+                    </button>
+                  </td>
                   <td className="py-3 px-4"><span className={`px-2 py-0.5 rounded-full text-xs ${statusColors[effectiveStatus] || statusColors.cancelled}`}>{effectiveStatus}</span></td>
                   <td className="py-3 px-4">
                     <div className="flex gap-1 flex-wrap">
@@ -501,6 +640,9 @@ export default function AdminLicensesPage() {
                         <RefreshCw size={10} /> Plan
                       </button>
                       <button onClick={() => openExtendModal(lic)} className="text-xs px-2 py-1 rounded bg-blue-500/10 text-blue-400 hover:bg-blue-500/20">Extend</button>
+                      <button onClick={() => openHistoryModal(lic)} className="text-xs px-2 py-1 rounded bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 flex items-center gap-1">
+                        <History size={11} /> History
+                      </button>
                       <button onClick={() => updateStatus(lic.id, 'cancelled')} className="text-xs px-2 py-1 rounded bg-red-500/10 text-red-400 hover:bg-red-500/20">Cancel</button>
                       {isSuperOwner && (
                         <button
@@ -516,7 +658,7 @@ export default function AdminLicensesPage() {
                 </tr>
               );
             })}
-            {filtered.length === 0 && <tr><td colSpan={10} className="py-8 text-center text-muted-foreground">No licenses found</td></tr>}
+            {filtered.length === 0 && <tr><td colSpan={12} className="py-8 text-center text-muted-foreground">No licenses found</td></tr>}
           </tbody>
         </table>
       </div>
@@ -544,30 +686,40 @@ export default function AdminLicensesPage() {
                       <p className="text-muted-foreground text-xs">No stores yet</p>
                     ) : (
                       <div className="space-y-1">
-                        {ownerStores.map((s: any) => (
-                          <div key={s.id} className="flex items-center justify-between gap-2 bg-[hsl(220,15%,18%)] rounded-lg px-3 py-2">
-                            <div className="flex items-center gap-2">
-                              <Store size={12} className="text-primary" />
-                              <span className="text-foreground text-xs">{s.store_name}</span>
+                        {ownerStores.map((s: any) => {
+                          const storeMeta = resolveBusinessModelMeta(businessModels, s.business_type, s.has_pharmacy_module);
+                          return (
+                            <div key={s.id} className="flex items-center justify-between gap-2 bg-[hsl(220,15%,18%)] rounded-lg px-3 py-2">
+                              <div className="flex items-center gap-2">
+                                <Store size={12} className="text-primary" />
+                                <span className="text-foreground text-xs">{s.store_name}</span>
+                              </div>
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${storeMeta.badgeClass}`}>
+                                {storeMeta.name}
+                              </span>
                             </div>
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
-                              s.business_type === 'dental_clinic'
-                                ? 'bg-cyan-500/20 text-cyan-400'
-                                : s.business_type === 'grocery_bulk'
-                                  ? 'bg-amber-500/20 text-amber-400'
-                                  : 'bg-emerald-500/15 text-emerald-400'
-                            }`}>
-                              {s.business_type === 'dental_clinic' ? 'Dental Clinic' : s.business_type === 'grocery_bulk' ? 'Grocery / Bulk' : 'Standard Retail'}
-                            </span>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
                 </div>
               );
             })()}
-            <button onClick={() => setShowDetail(null)} className="mt-6 w-full py-2.5 rounded-lg bg-muted text-foreground hover:bg-accent transition-colors">Close</button>
+            <div className="flex gap-3 mt-6">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = showDetail;
+                  setShowDetail(null);
+                  openHistoryModal(target);
+                }}
+                className="flex-1 py-2.5 rounded-lg bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 font-medium transition-colors flex items-center justify-center gap-1.5"
+              >
+                <History size={15} /> Audit History
+              </button>
+              <button onClick={() => setShowDetail(null)} className="flex-1 py-2.5 rounded-lg bg-muted text-foreground hover:bg-accent transition-colors">Close</button>
+            </div>
           </div>
         </div>
       )}
@@ -721,6 +873,63 @@ export default function AdminLicensesPage() {
               </div>
             )}
 
+            {/* Required Billing Classification */}
+            <div className="space-y-2 mb-4 pt-3 border-t border-border">
+              <label className={labelClass}>
+                Billing Status <span className="text-red-400">*</span>
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {BILLING_STATUS_OPTIONS.map((opt) => {
+                  const isSelected = extendBillingStatus === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setExtendBillingStatus(opt.value)}
+                      className={`p-2.5 rounded-xl border text-left transition-all ${
+                        isSelected
+                          ? opt.cardActiveClass
+                          : 'border-border bg-background/60 hover:bg-muted/60'
+                      }`}
+                    >
+                      <div className="text-xs font-bold text-foreground">{opt.label}</div>
+                      <div className="text-[10px] text-muted-foreground leading-tight mt-0.5">{opt.description}</div>
+                    </button>
+                  );
+                })}
+              </div>
+              {!extendBillingStatus && (
+                <p className="text-[11px] text-amber-400">
+                  Select Paid, Credit, or Warning Extend before extending this license.
+                </p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+              <div>
+                <label className={labelClass}>Amount ($ optional)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={extendAmount}
+                  onChange={e => setExtendAmount(e.target.value)}
+                  placeholder="0.00"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Audit Note (optional)</label>
+                <input
+                  type="text"
+                  value={extendNotes}
+                  onChange={e => setExtendNotes(e.target.value)}
+                  placeholder="Receipt ref, promise date..."
+                  className={inputClass}
+                />
+              </div>
+            </div>
+
             {computeExtendPreview && (
               <div className="bg-blue-500/10 border border-blue-500/20 rounded-lg p-4 mb-4">
                 <h4 className="text-xs font-semibold text-blue-400 mb-2  capitalize">Preview</h4>
@@ -728,6 +937,13 @@ export default function AdminLicensesPage() {
                   <div className="flex justify-between"><span className="text-muted-foreground">Current Expiry</span><span className="text-foreground">{computeExtendPreview.currentExpiry}</span></div>
                   {computeExtendPreview.startFrom && <div className="flex justify-between"><span className="text-muted-foreground">Start From</span><span className="text-foreground">{computeExtendPreview.startFrom}</span></div>}
                   <div className="flex justify-between"><span className="text-muted-foreground">Extension</span><span className="text-foreground">{computeExtendPreview.durationLabel}</span></div>
+                  <div className="flex justify-between items-center">
+                    <span className="text-muted-foreground">Billing Classification</span>
+                    <span>{extendBillingStatus ? renderBillingBadge(extendBillingStatus) : <span className="text-xs text-amber-400">Required</span>}</span>
+                  </div>
+                  {extendAmount && (
+                    <div className="flex justify-between"><span className="text-muted-foreground">Amount</span><span className="text-foreground">${Number(extendAmount).toFixed(2)}</span></div>
+                  )}
                   <div className="flex justify-between border-t border-blue-500/20 pt-1 mt-1"><span className="text-blue-400 font-medium">New Expiry</span><span className="text-foreground font-bold">{computeExtendPreview.newExpiry}</span></div>
                 </div>
               </div>
@@ -735,7 +951,13 @@ export default function AdminLicensesPage() {
 
             <div className="flex gap-3">
               <button onClick={() => setShowExtend(null)} className="flex-1 py-2.5 rounded-lg bg-muted text-foreground">Cancel</button>
-              <button onClick={extendLicense} disabled={!computeExtendPreview} className="flex-1 py-2.5 rounded-lg bg-primary text-primary-foreground text-foreground hover:opacity-90 disabled:opacity-50 capitalize">Extend License</button>
+              <button
+                onClick={extendLicense}
+                disabled={!computeExtendPreview || !extendBillingStatus || extendSubmitting}
+                className="flex-1 py-2.5 rounded-lg bg-primary text-primary-foreground text-foreground hover:opacity-90 disabled:opacity-50 capitalize"
+              >
+                {extendSubmitting ? 'Extending...' : 'Extend License'}
+              </button>
             </div>
           </div>
         </div>
@@ -796,6 +1018,52 @@ export default function AdminLicensesPage() {
               </div>
             )}
 
+            <div className="space-y-2 mb-4 pt-3 border-t border-border">
+              <label className={labelClass}>Billing Status (optional for plan change)</label>
+              <div className="grid grid-cols-3 gap-2">
+                {BILLING_STATUS_OPTIONS.map((opt) => {
+                  const isSelected = changePlanBillingStatus === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setChangePlanBillingStatus(isSelected ? '' : opt.value)}
+                      className={`p-2 rounded-xl border text-left transition-all ${
+                        isSelected ? opt.cardActiveClass : 'border-border bg-background/60 hover:bg-muted/60'
+                      }`}
+                    >
+                      <div className="text-xs font-bold text-foreground">{opt.label}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+              <div>
+                <label className={labelClass}>Amount ($ optional)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={changePlanAmount}
+                  onChange={e => setChangePlanAmount(e.target.value)}
+                  placeholder="0.00"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Note (optional)</label>
+                <input
+                  type="text"
+                  value={changePlanNotes}
+                  onChange={e => setChangePlanNotes(e.target.value)}
+                  placeholder="Upgrade notes..."
+                  className={inputClass}
+                />
+              </div>
+            </div>
+
             {computeChangePlanPreview && changePlanId !== showChangePlan.plan_id && (
               <div className="bg-purple-500/10 border border-purple-500/20 rounded-lg p-4 mb-4">
                 <h4 className="text-xs font-semibold text-purple-400 mb-2  capitalize">Preview</h4>
@@ -811,7 +1079,229 @@ export default function AdminLicensesPage() {
 
             <div className="flex gap-3">
               <button onClick={() => setShowChangePlan(null)} className="flex-1 py-2.5 rounded-lg bg-muted text-foreground">Cancel</button>
-              <button onClick={changePlan} disabled={!changePlanId || changePlanId === showChangePlan.plan_id} className="flex-1 py-2.5 rounded-lg bg-primary text-primary-foreground text-foreground hover:opacity-90 disabled:opacity-50 capitalize">Change Plan</button>
+              <button onClick={changePlan} disabled={!changePlanId || changePlanId === showChangePlan.plan_id || changePlanSubmitting} className="flex-1 py-2.5 rounded-lg bg-primary text-primary-foreground text-foreground hover:opacity-90 disabled:opacity-50 capitalize">
+                {changePlanSubmitting ? 'Updating...' : 'Change Plan'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* License Audit & Chronological History Modal (Active & Expired Licenses) */}
+      {showHistory && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200" onClick={() => setShowHistory(null)}>
+          <div className="bg-card rounded-2xl sm:rounded-3xl border border-border max-w-3xl w-full p-6 max-h-[90vh] flex flex-col shadow-2xl animate-in zoom-in-95 duration-200" onClick={e => e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-4 pb-4 border-b border-border">
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <History size={18} className="text-amber-400" />
+                  <h2 className="text-xl font-bold text-foreground">License Billing & Audit History</h2>
+                  <span className={`px-2 py-0.5 rounded-full text-xs ${statusColors[getEffectiveStatus(showHistory)] || statusColors.cancelled}`}>
+                    {getEffectiveStatus(showHistory)}
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground mt-1">
+                  Owner: <span className="text-foreground font-medium">{getOwnerProfile(showHistory)?.full_name || getOwnerProfile(showHistory)?.email || '—'}</span>
+                  {' · '}Key: <span className="font-mono text-foreground">{showHistory.license_key}</span>
+                  {' · '}Expiry: <span className="text-foreground">{formatDateStr(showHistory.expiry_date) || '—'}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHistory(null)}
+                className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {historyLoading ? (
+              <div className="flex items-center justify-center py-16">
+                <div className="w-7 h-7 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+              </div>
+            ) : (
+              <div className="overflow-y-auto space-y-5 py-4 pr-1 flex-1">
+                {/* Summary KPI Counters */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3">
+                    <div className="flex items-center justify-between text-xs text-muted-foreground">
+                      <span>Payments Made</span>
+                      <CreditCard size={14} className="text-emerald-400" />
+                    </div>
+                    <p className="text-xl font-bold text-emerald-400 mt-1">{historyData?.summary?.payments_count ?? 0}</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      ${Number(historyData?.summary?.total_paid_amount ?? 0).toFixed(2)} total recorded
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-blue-500/20 bg-blue-500/5 p-3">
+                    <div className="flex items-center justify-between text-xs text-muted-foreground">
+                      <span>Extensions</span>
+                      <Calendar size={14} className="text-blue-400" />
+                    </div>
+                    <p className="text-xl font-bold text-blue-400 mt-1">{historyData?.summary?.extensions_count ?? 0}</p>
+                    <p className="text-[10px] text-muted-foreground mt-0.5">
+                      {historyData?.summary?.paid_extensions_count ?? 0} Paid · {historyData?.summary?.credit_extensions_count ?? 0} Credit · {historyData?.summary?.warning_extensions_count ?? 0} Warn
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-purple-500/20 bg-purple-500/5 p-3">
+                    <div className="flex items-center justify-between text-xs text-muted-foreground">
+                      <span>Upgrades</span>
+                      <TrendingUp size={14} className="text-purple-400" />
+                    </div>
+                    <p className="text-xl font-bold text-purple-400 mt-1">{historyData?.summary?.upgrades_count ?? 0}</p>
+                    <p className="text-[11px] text-muted-foreground">Plan transitions</p>
+                  </div>
+
+                  <div className="rounded-xl border border-border bg-muted/30 p-3">
+                    <div className="flex items-center justify-between text-xs text-muted-foreground">
+                      <span>Last Extension Status</span>
+                      <Clock size={14} className="text-muted-foreground" />
+                    </div>
+                    <div className="mt-2">
+                      {historyData?.summary?.last_billing_status
+                        ? renderBillingBadge(historyData.summary.last_billing_status)
+                        : <span className="text-sm text-muted-foreground">—</span>}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Filter Tabs */}
+                <div className="flex items-center gap-2 flex-wrap">
+                  {([
+                    { id: 'all', label: `All (${historyData?.events?.length ?? 0})` },
+                    { id: 'extension', label: 'Extensions' },
+                    { id: 'payment', label: 'Payments' },
+                    { id: 'upgrade', label: 'Upgrades' },
+                  ] as const).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setHistoryFilter(tab.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                        historyFilter === tab.id
+                          ? 'bg-primary text-primary-foreground'
+                          : 'bg-muted text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Chronological Timeline */}
+                {(() => {
+                  const events = (historyData?.events || []).filter((ev) => {
+                    if (historyFilter === 'all') return true;
+                    if (historyFilter === 'payment') {
+                      return ev.event_type === 'payment' || ev.billing_status === 'paid';
+                    }
+                    return ev.event_type === historyFilter;
+                  });
+
+                  if (events.length === 0) {
+                    return (
+                      <div className="text-center py-10 rounded-xl border border-dashed border-border text-sm text-muted-foreground">
+                        No audit events recorded for this filter yet.
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="space-y-3">
+                      {events.map((ev) => (
+                        <div key={ev.id} className="rounded-xl border border-border bg-background/60 p-4 space-y-2">
+                          <div className="flex items-start justify-between gap-3 flex-wrap">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {ev.event_type === 'upgrade' ? (
+                                <TrendingUp size={15} className="text-purple-400 shrink-0" />
+                              ) : ev.event_type === 'payment' ? (
+                                <DollarSign size={15} className="text-emerald-400 shrink-0" />
+                              ) : ev.billing_status === 'warning_extend' ? (
+                                <AlertTriangle size={15} className="text-rose-400 shrink-0" />
+                              ) : ev.billing_status === 'credit' ? (
+                                <Clock size={15} className="text-amber-400 shrink-0" />
+                              ) : (
+                                <CheckCircle2 size={15} className="text-blue-400 shrink-0" />
+                              )}
+                              <span className="text-sm font-semibold text-foreground">{ev.title}</span>
+                              {ev.billing_status && renderBillingBadge(ev.billing_status)}
+                              {ev.status && ev.event_type === 'payment' && (
+                                <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${statusColors[ev.status] || 'bg-muted text-muted-foreground'}`}>
+                                  {ev.status}
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-xs text-muted-foreground">
+                              {ev.created_at ? new Date(ev.created_at).toLocaleString() : '—'}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                            {ev.old_expiry_date && ev.new_expiry_date && (
+                              <div>
+                                Expiry: <span className="text-foreground font-mono">{ev.old_expiry_date}</span> →{' '}
+                                <span className="text-foreground font-mono font-semibold">{ev.new_expiry_date}</span>
+                                {ev.duration_label ? ` (${ev.duration_label})` : ''}
+                              </div>
+                            )}
+                            {ev.old_plan_name && ev.new_plan_name && (
+                              <div>
+                                Plan: <span className="text-foreground">{ev.old_plan_name}</span> →{' '}
+                                <span className="text-purple-300 font-semibold">{ev.new_plan_name}</span>
+                              </div>
+                            )}
+                            {ev.amount !== null && ev.amount !== undefined && (
+                              <div>
+                                Amount: <span className="text-foreground font-semibold">${Number(ev.amount).toFixed(2)}</span>
+                              </div>
+                            )}
+                            {ev.actor_name && (
+                              <div>
+                                Recorded by: <span className="text-foreground">{ev.actor_name}</span>
+                              </div>
+                            )}
+                            {ev.store_name && (
+                              <div>
+                                Store: <span className="text-foreground">{ev.store_name}</span>
+                              </div>
+                            )}
+                            {ev.reference_number && (
+                              <div>
+                                Ref: <span className="font-mono text-foreground">{ev.reference_number}</span>
+                              </div>
+                            )}
+                          </div>
+
+                          {ev.notes && (
+                            <p className="text-xs text-foreground/90 bg-muted/50 rounded-lg px-3 py-2">
+                              {ev.notes}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+
+            <div className="flex gap-3 pt-4 border-t border-border">
+              <button
+                type="button"
+                onClick={() => openExtendModal(showHistory)}
+                className="flex-1 py-2.5 rounded-lg bg-blue-500/15 text-blue-400 hover:bg-blue-500/25 font-semibold text-sm transition-colors"
+              >
+                + Extend This License
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowHistory(null)}
+                className="flex-1 py-2.5 rounded-lg bg-muted text-foreground hover:bg-accent text-sm transition-colors"
+              >
+                Close
+              </button>
             </div>
           </div>
         </div>

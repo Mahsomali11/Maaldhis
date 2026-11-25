@@ -2,6 +2,7 @@
 export interface Category {
   id: string;
   store_id: string;
+  parent_id?: string | null;
   name: string;
   description?: string;
   created_at: string;
@@ -34,7 +35,8 @@ export interface Store {
   tax_enabled?: boolean;
   tax_rate?: number;
   low_stock_threshold?: number;
-  business_type?: 'standard_retail' | 'grocery_bulk' | 'dental_clinic';
+  business_type?: string;
+  has_pharmacy_module?: boolean;
   created_at: string;
 }
 
@@ -90,6 +92,22 @@ export interface Item {
   wholesale_price?: number | null;
   retail_price?: number | null;
   created_at: string;
+}
+
+export interface DentalItem {
+  id: string;
+  store_id: string;
+  name: string;
+  code?: string | null;
+  cost_price: number;
+  retail_price: number;
+  stock_quantity: number;
+  reorder_level: number;
+  category?: string | null;
+  description?: string | null;
+  is_active: boolean;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface Sale {
@@ -256,7 +274,7 @@ export interface StaffAccount {
   full_name: string;
   email: string;
   phone: string;
-  role: 'owner' | 'admin' | 'cashier' | 'inventory_manager' | 'dentist' | 'receptionist' | 'clinic_admin' | 'dental_doctor' | 'billing_clerk' | string;
+  role: 'owner' | 'admin' | 'cashier' | 'inventory_manager' | 'dentist' | 'receptionist' | 'clinic_admin' | 'dental_doctor' | 'billing_clerk' | 'pharmacist' | 'dispensary_tech' | 'pharmacy_manager' | 'doctor' | string;
   is_active: boolean;
   created_at: string;
 }
@@ -285,9 +303,13 @@ export interface PurchaseItem {
   cost_price: number;
   subtotal: number;
   unit_type?: 'base' | 'wholesale';
+  unit_id?: string | null;
   unit_name?: string | null;
   conversion_factor?: number;
   base_quantity?: number | null;
+  batch_id?: string | null;
+  batch_number?: string | null;
+  expiry_date?: string | null;
   returned_quantity?: number;
   returned_base_quantity?: number;
 }
@@ -307,6 +329,9 @@ export interface Patient {
   allergies?: string;
   medical_history?: string;
   dental_history?: string;
+  primary_diagnosis?: string;
+  assigned_doctor_id?: string | null;
+  assigned_doctor_name?: string | null;
   notes?: string;
   created_at: string;
   invoices?: DentalTreatment[];
@@ -343,6 +368,7 @@ export interface Doctor {
   user_id?: string | null;
   name: string;
   specialization: string;
+  license_number?: string;
   phone?: string;
   email?: string;
   working_hours?: string;

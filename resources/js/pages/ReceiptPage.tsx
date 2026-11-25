@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { api as apiClient } from '@/api';
 
 export default function ReceiptPage({ saleId }: { saleId?: string }) {
-  const { sales, saleItems, customers, payments, currentStore, formatCurrency, user } = useApp();
+  const { sales, saleItems, pharmacySales, pharmacySaleItems, customers, payments, currentStore, formatCurrency, user } = useApp();
   const navigate = (url: string) => router.visit(url);
   const [showFormatPicker, setShowFormatPicker] = useState(true);
   const [printAction, setPrintAction] = useState<'print' | 'download'>('print');
@@ -23,30 +23,90 @@ export default function ReceiptPage({ saleId }: { saleId?: string }) {
     }
   }, [currentStore?.id]);
 
+  const mapPharmacySale = (ps: any) => ({
+    id: ps.id,
+    store_id: ps.store_id,
+    receipt_no: ps.invoice_number,
+    customer_id: ps.patient_id || null,
+    patient_name: ps.patient_name || 'Walk-in Patient',
+    staff_user_id: '',
+    sale_type: ((ps.balance_amount || 0) > 0 ? 'credit' : (ps.payment_method || 'cash')) as any,
+    subtotal: Number(ps.total_amount ?? ps.net_amount ?? 0),
+    discount: Number(ps.discount_amount ?? 0),
+    tax: 0,
+    total: Number(ps.net_amount ?? ps.total_amount ?? 0),
+    paid_amount: Number(ps.paid_amount ?? 0),
+    outstanding_amount: Number(ps.balance_amount ?? 0),
+    status: 'completed' as const,
+    payment_account_id: ps.payment_account_id || null,
+    sold_at: ps.created_at,
+    is_pharmacy_sale: true,
+  });
+
   useEffect(() => {
     if (!saleId) return;
     const existing = sales.find(s => s.id === saleId);
-    if (!existing) {
+    const existingPharm = (pharmacySales || []).find(ps => ps.id === saleId);
+    if (!existing && !existingPharm) {
       apiClient.from('sales').select('*').eq('id', saleId).single()
         .then(({ data }) => {
-          if (data) setFetchedSale(data);
-        });
-      apiClient.from('sale_items').select('*').eq('sale_id', saleId)
-        .then(({ data }) => {
-          if (data) setFetchedItems(data);
+          if (data) {
+            setFetchedSale(data);
+            apiClient.from('sale_items').select('*').eq('sale_id', saleId)
+              .then(({ data: sItems }) => { if (sItems) setFetchedItems(sItems); });
+          } else {
+            apiClient.from('pharmacy_sales').select('*').eq('id', saleId).single()
+              .then(({ data: ps }) => {
+                if (ps) {
+                  setFetchedSale(mapPharmacySale(ps));
+                  apiClient.from('pharmacy_sale_items').select('*').eq('pharmacy_sale_id', saleId)
+                    .then(({ data: psItems }) => {
+                      if (psItems) {
+                        setFetchedItems(psItems.map((psi: any) => ({
+                          id: psi.id,
+                          sale_id: psi.pharmacy_sale_id,
+                          item_id: psi.medicine_id,
+                          item_name: `${psi.medicine_name} (${psi.unit_name})`,
+                          quantity: Number(psi.quantity || 1),
+                          cost_price: 0,
+                          sell_price: Number(psi.unit_price || 0),
+                          line_total: Number(psi.total_price ?? 0),
+                        })));
+                      }
+                    });
+                }
+              });
+          }
         });
     }
-  }, [saleId, sales]);
+  }, [saleId, sales, pharmacySales]);
 
-  const sale = sales.find(s => s.id === saleId) || fetchedSale;
+  const pharmMatch = (pharmacySales || []).find(ps => ps.id === saleId);
+  const sale: any = sales.find(s => s.id === saleId) || (pharmMatch ? mapPharmacySale(pharmMatch) : null) || fetchedSale;
   if (!sale) return <div className="min-h-screen bg-background flex flex-col items-center justify-center text-muted-foreground"><p className="text-lg font-semibold">Loading receipt...</p></div>;
 
-  const items = saleItems.filter(si => si.sale_id === sale.id).length > 0
-    ? saleItems.filter(si => si.sale_id === sale.id)
-    : fetchedItems;
-  const customer = sale.customer_id ? customers.find(c => c.id === sale.customer_id) : null;
+  const retailItems = saleItems.filter(si => si.sale_id === sale.id);
+  const pharmItems = (pharmacySaleItems || [])
+    .filter(psi => psi.pharmacy_sale_id === sale.id)
+    .map(psi => ({
+      id: psi.id,
+      sale_id: psi.pharmacy_sale_id,
+      item_id: psi.medicine_id,
+      item_name: `${psi.medicine_name} (${psi.unit_name})`,
+      quantity: Number(psi.quantity || 1),
+      cost_price: 0,
+      sell_price: Number(psi.unit_price || 0),
+      line_total: Number(psi.total_price ?? 0),
+    }));
+  const items = retailItems.length > 0 ? retailItems : (pharmItems.length > 0 ? pharmItems : fetchedItems);
+  const customer = sale.customer_id
+    ? (customers.find(c => c.id === sale.customer_id) || (sale.patient_name ? ({ name: sale.patient_name } as any) : null))
+    : (sale.patient_name ? ({ name: sale.patient_name } as any) : null);
 
-  const salePayment = payments.find(p => p.sale_id === sale.id && p.payment_type === 'sale');
+  const salePayment = payments.find(p =>
+    (p.sale_id === sale.id && p.payment_type === 'sale') ||
+    (p.payment_type === 'pharmacy_sale' && p.reference === sale.receipt_no)
+  );
   const usedAccountId = sale.payment_account_id || salePayment?.payment_account_id;
   const paymentMethod = usedAccountId 
     ? (paymentAccounts.find(p => p.id === usedAccountId)?.account_name || 'Card/Transfer')

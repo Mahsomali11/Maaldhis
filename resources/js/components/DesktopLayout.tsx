@@ -1,5 +1,5 @@
 import { ReactNode, useState, useEffect } from 'react';
-import DesktopSidebar from './DesktopSidebar';
+import DesktopSidebar, { isPharmacyStore } from './DesktopSidebar';
 import LicenseExpiryBanner from './LicenseExpiryBanner';
 import OfflineSyncIndicator from './OfflineSyncIndicator';
 import ErrorBoundary from './ErrorBoundary';
@@ -7,6 +7,7 @@ import { useOfflineSync } from '@/hooks/useOfflineSync';
 import { useApp } from '@/context/AppContext';
 import { Menu, X, Store, WifiOff } from 'lucide-react';
 import { usePage, router } from '@inertiajs/react';
+import { toast } from 'sonner';
 import { ROUTE_FEATURE_MAP } from '@/lib/features';
 import { useFeatureAccess } from '@/hooks/useFeatureAccess';
 import { useSystemBranding } from '@/hooks/usePlatformName';
@@ -16,7 +17,7 @@ interface DesktopLayoutProps {
 }
 
 export default function DesktopLayout({ children }: DesktopLayoutProps) {
-  const { licenseStatus, storeFeatures, isLicenseActive, user } = useApp();
+  const { licenseStatus, storeFeatures, isLicenseActive, user, currentStore } = useApp();
   const { url, props } = usePage<any>();
   const { hasFeature } = useFeatureAccess();
   const { systemName, systemLogo } = useSystemBranding();
@@ -33,9 +34,24 @@ export default function DesktopLayout({ children }: DesktopLayoutProps) {
     (typeof pageAuthUser?.admin_role === 'string' && pageAuthUser.admin_role.trim().length > 0)
   ) && !hasAssignedStore;
 
-  // Enforce strict portal boundary on the frontend
+  // Show server flash errors if redirected by role or store guards
+  useEffect(() => {
+    const flashError = props?.flash?.error;
+    if (flashError) {
+      toast.error(String(flashError));
+    }
+  }, [props?.flash?.error]);
+
+  // Enforce strict portal, role, and business_type boundaries on the frontend
   useEffect(() => {
     const path = url.split('?')[0];
+    if (!pageAuthUser && !user) {
+      const guestAllowed = ['/login', '/signup', '/reset-password', '/admin/login'];
+      if (!guestAllowed.includes(path)) {
+        router.visit(path.startsWith('/admin') ? '/admin/login' : '/login');
+      }
+      return;
+    }
     if (path.startsWith('/admin') && path !== '/admin/login' && !isPlatformSuperAdmin && (pageAuthUser || user)) {
       router.visit('/dashboard');
       return;
@@ -44,7 +60,50 @@ export default function DesktopLayout({ children }: DesktopLayoutProps) {
       router.visit('/admin/dashboard');
       return;
     }
-  }, [url, isPlatformSuperAdmin, pageAuthUser, user]);
+
+    if (!isPlatformSuperAdmin && currentStore) {
+      const bType = currentStore.business_type;
+      const isDental = bType === 'dental_clinic' || bType === 'dental';
+      const isPharmacy = isPharmacyStore(currentStore);
+      const isHrm = bType === 'hrm';
+      const landing = isPharmacy ? '/pharmacy/dashboard' : isDental ? '/dental/dashboard' : '/dashboard';
+      const role = String(pageAuthUser?.role || user?.role || 'owner').toLowerCase();
+      const isStoreAdmin = ['owner', 'admin', 'clinic_admin', 'pharmacy_manager'].includes(role);
+
+      // Role checks
+      if (['/staff-accounts', '/payment-accounts', '/store-edit', '/preferences'].includes(path) && !isStoreAdmin) {
+        toast.error('Access denied: administrator permissions required.');
+        router.visit(landing);
+        return;
+      }
+      if (path.startsWith('/accounting/') && !isStoreAdmin && role !== 'accountant') {
+        toast.error('Access denied: accounting permissions required.');
+        router.visit(landing);
+        return;
+      }
+
+      // Business type boundaries
+      if (isHrm) {
+        const blockedForHrm = ['/start-sale', '/pos', '/sale', '/inventory', '/categories', '/sales-report', '/stock-report', '/stock-transfers', '/purchases', '/suppliers', '/customers', '/credit-record', '/returns', '/receipt-history', '/expenses', '/cash-flow', '/payment-accounts', '/dental', '/patients', '/appointments', '/doctors', '/pharmacy'];
+        if (blockedForHrm.some((prefix) => path === prefix || path.startsWith(prefix + '/')) || path.startsWith('/accounting/')) {
+          router.visit('/dashboard');
+          return;
+        }
+      } else if (isPharmacy) {
+        const blockedForPharmacy = ['/start-sale', '/pos', '/sale', '/inventory', '/categories', '/stock-report', '/dental-charting', '/dental-billing', '/dental-catalog', '/dental-doctors'];
+        if (blockedForPharmacy.some((prefix) => path === prefix || path.startsWith(prefix + '/'))) {
+          router.visit('/pharmacy/dashboard');
+          return;
+        }
+      } else if (isDental) {
+        const blockedForDental = ['/start-sale', '/pos', '/sale', '/inventory', '/categories', '/stock-report', '/pharmacy'];
+        if (blockedForDental.some((prefix) => path === prefix || path.startsWith(prefix + '/'))) {
+          router.visit('/dental/dashboard');
+          return;
+        }
+      }
+    }
+  }, [url, isPlatformSuperAdmin, pageAuthUser, user, currentStore]);
 
   // Check feature access
   useEffect(() => {
@@ -52,6 +111,15 @@ export default function DesktopLayout({ children }: DesktopLayoutProps) {
     if (!licenseStatus) return;
 
     const path = url.split('?')[0];
+    const isPharmacyPath = path === '/pharmacy' || path.startsWith('/pharmacy/');
+    const isDentalPath = path.startsWith('/dental/');
+    const currentIsPharmacy = isPharmacyStore(currentStore);
+    const currentIsDental = currentStore?.business_type === 'dental_clinic' || currentStore?.business_type === 'dental';
+    // Skip route-feature redirect while switching stores across business modes (server guard handles URL mismatches)
+    if ((isPharmacyPath && !currentIsPharmacy) || (isDentalPath && !currentIsDental)) {
+      return;
+    }
+
     const requiredFeature = ROUTE_FEATURE_MAP[path];
 
     if (requiredFeature) {
@@ -62,7 +130,7 @@ export default function DesktopLayout({ children }: DesktopLayoutProps) {
         router.visit('/upgrade');
       }
     }
-  }, [url, licenseStatus, storeFeatures, isLicenseActive, hasFeature]);
+  }, [url, currentStore, licenseStatus, storeFeatures, isLicenseActive, hasFeature]);
 
   // Close mobile menu when url changes
   useEffect(() => {
@@ -157,7 +225,7 @@ export default function DesktopLayout({ children }: DesktopLayoutProps) {
           </div>
         )}
         <div className="flex-1 flex flex-col min-h-0 pb-8">
-          <ErrorBoundary>
+          <ErrorBoundary key={`${currentStore?.id || 'none'}:${url.split('?')[0]}`}>
             {children}
           </ErrorBoundary>
         </div>

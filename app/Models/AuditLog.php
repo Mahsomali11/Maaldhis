@@ -10,6 +10,7 @@ class AuditLog extends Model
     use HasUuids;
     protected $guarded = [];
 
-
-    //
+    protected $casts = [
+        'details' => 'array',
+    ];
 }

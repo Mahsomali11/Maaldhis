@@ -1,8 +1,12 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, ReactNode, useRef } from 'react';
+import { router } from '@inertiajs/react';
 import { toast } from 'sonner';
-import { api as apiClient } from '@/api';
+import { api as apiClient, isAuthGuestPath } from '@/api';
+import { normalizeEmail } from '@/lib/validation';
+import { extractPharmacyInvoiceNumber } from '@/lib/accounting';
 import type { User as SupabaseUser, Session } from '@/api';
-import type { Store, Item, Customer, Supplier, Expense, Sale, SaleItem, CustomerDebt, CashSession, CashMovement, Payment, Return, StockTransfer, CartItem, StaffAccount, Category, Purchase, PurchaseItem } from '@/types';
+import type { Store, Item, DentalItem, Customer, Supplier, Expense, Sale, SaleItem, CustomerDebt, CashSession, CashMovement, Payment, Return, StockTransfer, CartItem, StaffAccount, Category, Purchase, PurchaseItem } from '@/types';
+import type { PharmacyMedicine, PharmacyUnit, PharmacyBatch, PharmacySale, PharmacySaleItem } from '@/lib/pharmacy';
 import { getDeviceId } from '@/lib/device';
 import { proactivelyCacheStore } from '@/lib/offline/syncManager';
 import { cacheRecord, enqueueSyncItem } from '@/lib/offline/indexedDb';
@@ -10,18 +14,19 @@ import { cacheRecord, enqueueSyncItem } from '@/lib/offline/indexedDb';
 export function getCsrfToken(): string {
   if (typeof document === 'undefined') return '';
   const name = 'XSRF-TOKEN=';
-  const decodedCookie = decodeURIComponent(document.cookie);
-  const ca = decodedCookie.split(';');
-  for (let i = 0; i < ca.length; i++) {
-    let c = ca[i];
-    while (c.charAt(0) === ' ') {
-      c = c.substring(1);
-    }
-    if (c.indexOf(name) === 0) {
-      return c.substring(name.length, c.length);
+  const parts = document.cookie ? document.cookie.split(';') : [];
+  for (let i = 0; i < parts.length; i++) {
+    const trimmed = parts[i].trim();
+    if (trimmed.startsWith(name)) {
+      const raw = trimmed.substring(name.length);
+      try {
+        return decodeURIComponent(raw);
+      } catch (_) {
+        return raw;
+      }
     }
   }
-  return '';
+  return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
 }
 
 export interface AccountTransfer {
@@ -86,6 +91,12 @@ interface AppState {
   purchases: Purchase[];
   purchaseItems: PurchaseItem[];
   accountTransfers: AccountTransfer[];
+  pharmacyMedicines: PharmacyMedicine[];
+  pharmacyUnits: PharmacyUnit[];
+  pharmacyBatches: PharmacyBatch[];
+  pharmacySales: PharmacySale[];
+  pharmacySaleItems: PharmacySaleItem[];
+  dentalItems: DentalItem[];
 }
 
 interface AppContextType extends Omit<AppState, 'session'> {
@@ -96,7 +107,7 @@ interface AppContextType extends Omit<AppState, 'session'> {
     full_name: string;
     phone: string;
     created_at: string;
-    role?: 'owner' | 'admin' | 'cashier' | 'inventory_manager';
+    role?: string;
     assigned_store_id?: string | null;
   } | null;
   login: (email: string, password: string) => Promise<boolean>;
@@ -121,9 +132,9 @@ interface AppContextType extends Omit<AppState, 'session'> {
   updateCartUnit: (itemId: string, unitType: 'retail' | 'wholesale') => void;
   updateCartPrice: (itemId: string, newPrice: number) => void;
   clearCart: () => void;
-  completeSale: (saleType: 'cash' | 'credit' | 'mixed', customerId: string | null, paidAmount: number, paymentAccountId: string | null) => Promise<Sale | null>;
+  completeSale: (saleType: 'cash' | 'credit' | 'mixed', customerId: string | null, paidAmount: number, paymentAccountId: string | null, paymentMethod?: string) => Promise<Sale | null>;
   recordPayment: (payment: Omit<Payment, 'id' | 'created_at'>, specificDebtId?: string) => Promise<void>;
-  recordReturn: (saleId: string, items: { item_id: string; sale_item_id: string; quantity: number; amount: number }[], refundMethod: string) => Promise<void>;
+  recordReturn: (saleId: string, items: { item_id: string; sale_item_id: string; quantity: number; amount: number }[], refundMethod: string, paymentAccountId?: string) => Promise<void>;
   addStore: (store: Omit<Store, 'id' | 'created_at'>) => Promise<Store | null>;
   deleteStore: (id: string) => Promise<boolean>;
   updateStore: (id: string, updates: Partial<Store>) => Promise<void>;
@@ -138,13 +149,42 @@ interface AppContextType extends Omit<AppState, 'session'> {
   isLicenseActive: boolean;
   currency: string;
   formatCurrency: (amount: number | string) => string;
-  addCategory: (category: Omit<Category, 'id' | 'created_at'>) => Promise<void>;
+  addCategory: (category: Omit<Category, 'id' | 'created_at'>) => Promise<Category | null>;
   updateCategory: (id: string, updates: Partial<Category>) => Promise<void>;
   deleteCategory: (id: string) => Promise<void>;
   recordPurchase: (purchase: any) => Promise<void>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
+
+const isServiceItem = (item?: Partial<Item> | null): boolean =>
+  item?.type === 'service' || Boolean(item?.is_service);
+
+export const normalizeStore = (st: any): Store => {
+  if (!st) return st;
+  const isDental = st.business_type === 'dental_clinic';
+  const isPharmacy = st.business_type === 'pharmacy' || (!isDental && (Boolean(st.has_pharmacy_module) || /pharmacy|dispensary/i.test(st.store_name || '')));
+  if (isPharmacy && st.business_type !== 'pharmacy') {
+    return { ...st, business_type: 'pharmacy', has_pharmacy_module: true };
+  }
+  return st;
+};
+
+function readInitialInertiaPageData(): any {
+  if (typeof document === 'undefined') return null;
+  try {
+    const appEl = document.getElementById('app');
+    const attrData = appEl?.getAttribute('data-page');
+    if (attrData) {
+      return JSON.parse(attrData);
+    }
+    const scriptEl = document.querySelector('script[data-page="app"]');
+    if (scriptEl?.textContent) {
+      return JSON.parse(scriptEl.textContent);
+    }
+  } catch (_) {}
+  return null;
+}
 
 function getInitialInertiaContext(): {
   session: Session | null;
@@ -158,21 +198,25 @@ function getInitialInertiaContext(): {
     return { session: null, profile: null, stores: [], currentStore: null, isAuthenticated: false, hasInitialStores: false };
   }
   try {
-    const appEl = document.getElementById('app');
-    const dataPage = appEl?.getAttribute('data-page');
-    if (!dataPage) {
+    if (isAuthGuestPath()) {
       return { session: null, profile: null, stores: [], currentStore: null, isAuthenticated: false, hasInitialStores: false };
     }
-    const parsed = JSON.parse(dataPage);
+    const parsed = readInitialInertiaPageData();
+    if (!parsed) {
+      return { session: null, profile: null, stores: [], currentStore: null, isAuthenticated: false, hasInitialStores: false };
+    }
     const user = parsed?.props?.auth?.user;
     if (!user || !user.id) {
-      if (typeof localStorage !== 'undefined') {
+      const isOfflineMode = typeof navigator !== 'undefined' && !navigator.onLine;
+      const isOfflineFallback = Boolean(parsed?.props?.isOfflineFallback);
+      if ((isOfflineMode || isOfflineFallback) && typeof localStorage !== 'undefined') {
         try {
           const cachedUserStr = localStorage.getItem('cached_auth_user');
           const cachedStoresStr = localStorage.getItem('cached_stores');
           if (cachedUserStr) {
             const cachedUser = JSON.parse(cachedUserStr);
-            const cachedStores = cachedStoresStr ? JSON.parse(cachedStoresStr) : [];
+            const rawCachedStores = cachedStoresStr ? JSON.parse(cachedStoresStr) : [];
+            const cachedStores = rawCachedStores.map(normalizeStore);
             const savedStoreId = localStorage.getItem('currentStoreId');
             const currentStore = cachedStores.find((s: any) => s.id === savedStoreId) || cachedStores[0] || null;
             return {
@@ -202,9 +246,12 @@ function getInitialInertiaContext(): {
     };
     const rawStores = parsed?.props?.initialStores;
     const hasInitialStores = Array.isArray(rawStores);
-    const stores: Store[] = hasInitialStores ? (rawStores as Store[]) : [];
+    const stores: Store[] = hasInitialStores ? (rawStores as any[]).map(normalizeStore) : [];
+    const serverActiveStoreId = parsed?.props?.activeStore?.id || null;
     const savedStoreId = typeof localStorage !== 'undefined' ? localStorage.getItem('currentStoreId') : null;
-    const preferredStoreId = (user.role !== 'owner' && user.assigned_store_id) ? user.assigned_store_id : savedStoreId;
+    const preferredStoreId = (user.role !== 'owner' && user.assigned_store_id)
+      ? user.assigned_store_id
+      : (serverActiveStoreId || savedStoreId);
     const currentStore = stores.find(s => s.id === preferredStoreId) || stores.find(s => s.id === savedStoreId) || stores[0] || null;
     if (typeof localStorage !== 'undefined') {
       try {
@@ -214,6 +261,9 @@ function getInitialInertiaContext(): {
         }
         if (currentStore) {
           localStorage.setItem('currentStoreId', currentStore.id);
+          try {
+            document.cookie = `active_store_id=${currentStore.id}; path=/; max-age=31536000; SameSite=Lax`;
+          } catch (_) {}
         }
       } catch (_) {}
     }
@@ -238,6 +288,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const isRecordingTransferRef = useRef(false);
   const isRecordingReturnRef = useRef(false);
   const isAddingExpenseRef = useRef(false);
+  const activeStoreLoadRef = useRef<string | null>(null);
+  const currentProfileIdRef = useRef<string | null>(null);
+  const storesCountRef = useRef<number>(0);
 
   const [state, setState] = useState<AppState>(() => {
     const init = getInitialInertiaContext();
@@ -268,6 +321,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       purchases: [],
       purchaseItems: [],
       accountTransfers: [],
+      pharmacyMedicines: [],
+      pharmacyUnits: [],
+      pharmacyBatches: [],
+      pharmacySales: [],
+      pharmacySaleItems: [],
+      dentalItems: [],
     };
   });
 
@@ -313,8 +372,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // Load all data for a store
   const loadStoreData = useCallback(async (storeId: string) => {
+    activeStoreLoadRef.current = storeId;
     try {
       const { data } = await apiClient.rpc('get_store_data', { _store_id: storeId });
+
+      // Drop stale responses if the user already switched to another store
+      if (activeStoreLoadRef.current && activeStoreLoadRef.current !== storeId) {
+        return;
+      }
 
       if (data) {
         let normalizedLicense: LicenseInfo | null = null;
@@ -360,6 +425,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           purchases: (data.purchases || []) as unknown as Purchase[],
           purchaseItems: (data.purchaseItems || []) as unknown as PurchaseItem[],
           accountTransfers: (data.accountTransfers || []) as unknown as AccountTransfer[],
+          pharmacyMedicines: (data.pharmacyMedicines || []) as unknown as PharmacyMedicine[],
+          pharmacyUnits: (data.pharmacyUnits || []) as unknown as PharmacyUnit[],
+          pharmacyBatches: (data.pharmacyBatches || []) as unknown as PharmacyBatch[],
+          pharmacySales: (data.pharmacySales || []) as unknown as PharmacySale[],
+          pharmacySaleItems: (data.pharmacySaleItems || []) as unknown as PharmacySaleItem[],
+          dentalItems: (data.dentalItems || []) as unknown as DentalItem[],
           licenseStatus: normalizedLicense ?? prev.licenseStatus,
           storeFeatures: data.storeFeatures ? (data.storeFeatures as unknown as StoreFeatures) : prev.storeFeatures,
         }));
@@ -403,7 +474,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       let storeList: Store[] = [];
       if (preloadedStores && preloadedStores.length > 0) {
-        storeList = preloadedStores;
+        storeList = preloadedStores.map(normalizeStore);
       } else {
         let storesResponse;
         if (role === 'owner') {
@@ -413,14 +484,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
         } else {
           storesResponse = { data: [] };
         }
-        storeList = (storesResponse.data || []) as unknown as Store[];
+        storeList = ((storesResponse.data || []) as unknown as any[]).map(normalizeStore);
+      }
+
+      if (typeof localStorage !== 'undefined' && storeList.length > 0) {
+        try {
+          localStorage.setItem('cached_stores', JSON.stringify(storeList));
+        } catch (_) {}
       }
 
       const savedStoreId = localStorage.getItem('currentStoreId');
-      const preferredStoreId = (role !== 'owner' && assignedStoreId) ? assignedStoreId : savedStoreId;
+      const serverActiveStoreId = readInitialInertiaPageData()?.props?.activeStore?.id || null;
+      const preferredStoreId = (role !== 'owner' && assignedStoreId) ? assignedStoreId : (serverActiveStoreId || savedStoreId);
       const currentStore = storeList.find(s => s.id === preferredStoreId) || storeList.find(s => s.id === savedStoreId) || storeList[0] || null;
       if (currentStore) {
         localStorage.setItem('currentStoreId', currentStore.id);
+        try {
+          document.cookie = `active_store_id=${currentStore.id}; path=/; max-age=31536000; SameSite=Lax`;
+        } catch (_) {}
       }
 
       setState(prev => ({
@@ -442,13 +523,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [loadStoreData]);
 
-  // Auth state listener
   useEffect(() => {
-    // Don't trigger heavy store data loading on admin routes
+    currentProfileIdRef.current = state.profile?.id ?? null;
+    storesCountRef.current = state.stores.length;
+  }, [state.profile?.id, state.stores.length]);
+
+  // Auth state & Inertia page-prop synchronization listener
+  useEffect(() => {
+    const unlistenNavigate = router.on('navigate', (event) => {
+      const page = event.detail?.page as any;
+      const pageUrl = String(page?.url || window.location.pathname || '/').split('?')[0];
+      if (pageUrl.startsWith('/admin') || isAuthGuestPath(pageUrl)) {
+        return;
+      }
+
+      const pageAuthUser = page?.props?.auth?.user;
+      if (pageAuthUser?.id) {
+        const preloaded = Array.isArray(page?.props?.initialStores)
+          ? (page.props.initialStores as any[]).map(normalizeStore)
+          : [];
+        const activeStoreId = page?.props?.activeStore?.id;
+        if (activeStoreId && !localStorage.getItem('currentStoreId')) {
+          localStorage.setItem('currentStoreId', String(activeStoreId));
+        }
+
+        const authChanged = currentProfileIdRef.current !== String(pageAuthUser.id);
+        const storesMissing = storesCountRef.current === 0 && preloaded.length > 0;
+        if (authChanged || storesMissing) {
+          const nextSession: Session = { access_token: 'session', user: pageAuthUser };
+          loadUserData(String(pageAuthUser.id), nextSession, preloaded.length > 0 ? preloaded : undefined);
+        }
+      }
+    });
+
     const isAdminRoute = window.location.pathname.startsWith('/admin');
     if (isAdminRoute) {
       setState(prev => ({ ...prev, loading: false }));
-      return;
+      return () => unlistenNavigate();
     }
 
     const { data: { subscription } } = apiClient.auth.onAuthStateChange((event, session) => {
@@ -473,12 +584,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
           categories: [],
           purchases: [],
           purchaseItems: [],
+          pharmacyMedicines: [],
+          pharmacyUnits: [],
+          pharmacyBatches: [],
+          pharmacySales: [],
+          pharmacySaleItems: [],
+          dentalItems: [],
         }));
       }
     });
 
     const init = getInitialInertiaContext();
-    if (init.session && init.hasInitialStores) {
+    if (isAuthGuestPath()) {
+      setState(prev => ({ ...prev, loading: false, isAuthenticated: false }));
+    } else if (init.session && init.hasInitialStores) {
       if (init.currentStore) {
         loadStoreData(init.currentStore.id);
       }
@@ -492,7 +611,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       });
     }
 
-    return () => subscription.unsubscribe();
+    return () => {
+      unlistenNavigate();
+      subscription.unsubscribe();
+    };
   }, [loadUserData, loadStoreData]);
 
   const refreshData = useCallback(async () => {
@@ -507,14 +629,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
-    const userId = state.session?.user?.id;
-    if (userId) {
-      const deviceId = getDeviceId();
-      await apiClient
-        .from('device_sessions')
-        .update({ status: 'logged_out' } as any)
-        .eq('user_id', userId)
-        .eq('device_id', deviceId);
+    try {
+      const userId = state.session?.user?.id;
+      if (userId && typeof navigator !== 'undefined' && navigator.onLine) {
+        const deviceId = getDeviceId();
+        await apiClient
+          .from('device_sessions')
+          .update({ status: 'logged_out' } as any)
+          .eq('user_id', userId)
+          .eq('device_id', deviceId);
+      }
+    } catch (_) {
+      // Never block sign-out if device session update fails
+    }
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.removeItem('currentStoreId');
+        localStorage.removeItem('cached_stores');
+        localStorage.removeItem('cached_auth_user');
+      } catch (_) {}
+    }
+    if (typeof document !== 'undefined') {
+      try {
+        document.cookie = 'active_store_id=; path=/; max-age=0; SameSite=Lax';
+      } catch (_) {}
     }
     await apiClient.auth.signOut();
   }, [state.session]);
@@ -540,9 +678,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setCurrentStore = useCallback(async (store: Store) => {
-    localStorage.setItem('currentStoreId', store.id);
-    setState(prev => ({ ...prev, currentStore: store }));
-    loadStoreData(store.id);
+    const normalized = normalizeStore(store);
+    localStorage.setItem('currentStoreId', normalized.id);
+    try {
+      document.cookie = `active_store_id=${normalized.id}; path=/; max-age=31536000; SameSite=Lax`;
+    } catch (_) {}
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
+      try {
+        navigator.serviceWorker.controller.postMessage({
+          type: 'SYNC_APP_STATE',
+          activeStoreId: normalized.id,
+        });
+      } catch (_) {}
+    }
+    setState(prev => ({ ...prev, currentStore: normalized }));
+    loadStoreData(normalized.id);
   }, [loadStoreData]);
 
   const addItem = useCallback(async (item: Omit<Item, 'id' | 'created_at'>) => {
@@ -557,9 +707,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const { data, error } = await apiClient.from('items').insert(newItems as any).select();
     if (error) throw new Error(error.message || 'Failed to add items bulk');
     if (data && Array.isArray(data)) {
-      setState(prev => ({ ...prev, items: [...prev.items, ...(data as unknown as Item[])] }));
+      setState(prev => {
+        const incomingById = new Map<string, Item>();
+        for (const row of data as unknown as Item[]) {
+          if (row?.id) incomingById.set(row.id, row);
+        }
+        const merged = prev.items.map(existing => incomingById.get(existing.id) || existing);
+        const existingIds = new Set(prev.items.map(i => i.id));
+        for (const row of data as unknown as Item[]) {
+          if (row?.id && !existingIds.has(row.id)) {
+            merged.push(row);
+            existingIds.add(row.id);
+          }
+        }
+        return { ...prev, items: merged };
+      });
     }
-  }, []);
+    if (state.currentStore?.id && typeof navigator !== 'undefined' && navigator.onLine) {
+      await loadStoreData(state.currentStore.id);
+    }
+  }, [state.currentStore?.id, loadStoreData]);
 
 
   const updateItem = useCallback(async (id: string, updates: Partial<Item>) => {
@@ -579,11 +746,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const addCategory = useCallback(async (category: Omit<Category, 'id' | 'created_at'>) => {
+  const addCategory = useCallback(async (category: Omit<Category, 'id' | 'created_at'>): Promise<Category | null> => {
     const { data, error } = await apiClient.from('categories').insert(category as any).select().single();
     if (!error && data) {
-      setState(prev => ({ ...prev, categories: [...prev.categories, data as unknown as Category] }));
+      const created = data as unknown as Category;
+      setState(prev => ({ ...prev, categories: [...prev.categories, created] }));
+      return created;
     }
+    return null;
   }, []);
 
   const updateCategory = useCallback(async (id: string, updates: Partial<Category>) => {
@@ -680,8 +850,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             status: 'reversed',
             refund_reason: reason,
             refund_amount: refundAmount,
-            refunded_at: new Date().toISOString(),
-            ...(paymentAccountId ? { payment_account_id: paymentAccountId } : {})
+            refunded_at: new Date().toISOString()
           } as any)
           .eq('id', id)
           .select()
@@ -872,7 +1041,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         : Math.max(1, Math.round(rawNextQty));
       const baseQtyNeeded = Number((nextQty * factor).toFixed(3));
 
-      if (item.type === 'product' && !item.is_service && baseQtyNeeded > Number(item.quantity)) {
+      if (!isServiceItem(item) && baseQtyNeeded > Number(item.quantity)) {
         toast.error(`Insufficient stock: requires ${baseQtyNeeded} ${item.base_unit || 'units'}, only ${item.quantity} ${item.base_unit || 'units'} available.`);
         return prev;
       }
@@ -962,7 +1131,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const factor = existing.unit_type === 'wholesale' ? (Number(existing.conversion_factor || existing.item.conversion_factor) || 1) : 1;
       const baseQtyNeeded = Number((normalizedQty * factor).toFixed(3));
 
-      if (existing.item.type === 'product' && !existing.item.is_service && baseQtyNeeded > Number(existing.item.quantity)) {
+      if (!isServiceItem(existing.item) && baseQtyNeeded > Number(existing.item.quantity)) {
         toast.error(`Insufficient stock: requires ${baseQtyNeeded} ${existing.item.base_unit || 'units'}, only ${existing.item.quantity} ${existing.item.base_unit || 'units'} available.`);
         return prev;
       }
@@ -1001,7 +1170,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         : Number(item.retail_price ?? item.sell_price ?? 0);
 
       const baseQtyNeeded = Number((existing.quantity * factor).toFixed(3));
-      if (item.type === 'product' && !item.is_service && baseQtyNeeded > Number(item.quantity)) {
+      if (!isServiceItem(item) && baseQtyNeeded > Number(item.quantity)) {
         toast.error(`Insufficient stock for ${existing.quantity} ${unitName}: requires ${baseQtyNeeded} ${item.base_unit || 'units'}, only ${item.quantity} ${item.base_unit || 'units'} available.`);
         return prev;
       }
@@ -1038,7 +1207,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }));
   }, []);
 
-  const completeSale = useCallback(async (saleType: 'cash' | 'credit' | 'mixed', customerId: string | null, paidAmount: number, paymentAccountId: string | null) => {
+  const completeSale = useCallback(async (saleType: 'cash' | 'credit' | 'mixed', customerId: string | null, paidAmount: number, paymentAccountId: string | null, paymentMethod?: string) => {
     if (isCompletingSaleRef.current) {
       console.warn("Sale completion already in progress, blocking duplicate execution");
       return null;
@@ -1133,7 +1302,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       await Promise.all(
         state.cart
-          .filter(c => c.item.type === 'product' || !c.item.is_service)
+          .filter(c => !isServiceItem(c.item))
           .map(c => {
             const factor = c.unit_type === 'wholesale' ? (Number(c.conversion_factor || c.item.conversion_factor) || 1) : 1;
             const deductedBaseQty = Number((Number(c.quantity) * factor).toFixed(3));
@@ -1150,7 +1319,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           customer_id: customerId || null,
           payment_type: 'sale',
           direction: 'in',
-          method: saleType === 'cash' ? 'cash' : (outstanding > 0 ? 'partial_cash' : 'split_payment'),
+          method: paymentMethod || (saleType === 'cash' ? 'cash' : (outstanding > 0 ? 'partial_cash' : 'split_payment')),
           payment_account_id: paymentAccountId || null,
           amount: paidAmount,
           reference: receiptNo,
@@ -1188,7 +1357,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         customerDebts: debtRecord ? [debtRecord, ...prev.customerDebts] : prev.customerDebts,
         items: prev.items.map(it => {
           const cartItem = state.cart.find(ci => ci.item.id === it.id);
-          if (cartItem && (it.type === 'product' || !it.is_service)) {
+          if (cartItem && !isServiceItem(it)) {
             const factor = cartItem.unit_type === 'wholesale' ? (Number(cartItem.conversion_factor || cartItem.item.conversion_factor) || 1) : 1;
             const deductedBaseQty = Number((Number(cartItem.quantity) * factor).toFixed(3));
             return { ...it, quantity: Math.max(0, Number((Number(it.quantity) - deductedBaseQty).toFixed(3))) };
@@ -1273,6 +1442,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 outstanding_amount: newOutstanding,
                 paid_amount: newPaid,
               } as any).eq('id', debt.sale_id);
+            }
+          } else {
+            const invoiceNo = extractPharmacyInvoiceNumber(debt.notes);
+            if (invoiceNo && debt.store_id) {
+              const { data: pharmSale } = await apiClient
+                .from('pharmacy_sales')
+                .select('*')
+                .eq('store_id', debt.store_id)
+                .eq('invoice_number', invoiceNo)
+                .single();
+
+              if (pharmSale) {
+                const netAmount = Number(pharmSale.net_amount || 0);
+                const currentPaid = Number(pharmSale.paid_amount || 0);
+                const currentBalance =
+                  pharmSale.balance_amount !== undefined && pharmSale.balance_amount !== null
+                    ? Number(pharmSale.balance_amount)
+                    : Math.max(0, netAmount - currentPaid);
+                const rawPaid = Math.round((currentPaid + deduction) * 100) / 100;
+                const newPaid = netAmount > 0 ? Math.min(netAmount, rawPaid) : rawPaid;
+                const newBalance = Math.max(0, Math.round((currentBalance - deduction) * 100) / 100);
+                const newPaymentStatus = newBalance <= 0.01 ? 'paid' : newPaid > 0 ? 'partial' : 'unpaid';
+
+                await apiClient.from('pharmacy_sales').update({
+                  paid_amount: newPaid,
+                  balance_amount: newBalance,
+                  payment_status: newPaymentStatus,
+                } as any).eq('id', pharmSale.id);
+              }
             }
           }
 
@@ -1379,7 +1577,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [state.currentStore, loadStoreData]);
 
-  const recordReturn = useCallback(async (saleId: string, items: { item_id: string; sale_item_id: string; quantity: number; amount: number }[], refundMethod: string) => {
+  const recordReturn = useCallback(async (saleId: string, items: { item_id: string; sale_item_id: string; quantity: number; amount: number }[], refundMethod: string, paymentAccountId?: string) => {
     if (isRecordingReturnRef.current) {
       console.warn("Return recording already in progress, blocking duplicate execution");
       return;
@@ -1407,7 +1605,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           action: 'custom_post',
           url: '/api/rest/v1/process-return',
           method: 'POST',
-          payload: { saleId, items, refundMethod, storeId },
+          payload: { saleId, items, refundMethod, paymentAccountId, storeId },
         });
         if (state.currentStore) await loadStoreData(state.currentStore.id);
       } catch (e) {
@@ -1418,6 +1616,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return;
     }
 
+    const idempotencyKey = typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `ret_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+
     try {
       const res = await fetch('/api/rest/v1/process-return', {
         method: 'POST',
@@ -1426,12 +1628,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
           'Content-Type': 'application/json',
           'Accept': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
+          'X-Idempotency-Key': idempotencyKey,
           'X-XSRF-TOKEN': getCsrfToken()
         },
         body: JSON.stringify({
           saleId,
           items,
           refundMethod,
+          paymentAccountId,
           storeId
         })
       });
@@ -1457,10 +1661,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         action: 'custom_post',
         url: '/api/rest/v1/process-return',
         method: 'POST',
-        payload: { saleId, items, refundMethod, storeId },
+        payload: { saleId, items, refundMethod, paymentAccountId, storeId },
       });
     } finally {
-      setTimeout(() => { isRecordingReturnRef.current = false; }, 1000);
+      isRecordingReturnRef.current = false;
     }
 
     if (state.currentStore) await loadStoreData(state.currentStore.id);
@@ -1565,36 +1769,40 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     if (data) {
       const newStore = data as unknown as Store;
+      const normalizedStore = normalizeStore(newStore);
 
       // Owner-level license linking for additional stores
       if (state.stores.length > 0) {
         const { data: inheritResult, error: inheritError } = await apiClient.rpc('inherit_owner_license', {
-          _new_store_id: newStore.id,
+          _new_store_id: normalizedStore.id,
           _owner_id: userId,
         });
 
         if (inheritError) {
           console.error('License inheritance error:', inheritError);
-          await apiClient.from('stores').delete().eq('id', newStore.id);
+          await apiClient.from('stores').delete().eq('id', normalizedStore.id);
           throw new Error('Failed to link new store to owner license. Store creation cancelled.');
         }
 
         const inheritPayload = inheritResult as { inherited?: boolean; reason?: string } | null;
         if (!inheritPayload?.inherited) {
-          await apiClient.from('stores').delete().eq('id', newStore.id);
+          await apiClient.from('stores').delete().eq('id', normalizedStore.id);
           throw new Error(inheritPayload?.reason || 'Owner has no valid license context for additional stores.');
         }
       }
 
-      localStorage.setItem('currentStoreId', newStore.id);
+      localStorage.setItem('currentStoreId', normalizedStore.id);
+      try {
+        document.cookie = `active_store_id=${normalizedStore.id}; path=/; max-age=31536000; SameSite=Lax`;
+      } catch (_) {}
 
       // Refresh license status for the new store
       let licenseStatus = state.licenseStatus;
       let storeFeatures = state.storeFeatures;
       try {
         const [{ data: licData }, { data: featData }] = await Promise.all([
-          apiClient.rpc('check_store_license', { _store_id: newStore.id }),
-          apiClient.rpc('get_store_features', { _store_id: newStore.id }),
+          apiClient.rpc('check_store_license', { _store_id: normalizedStore.id }),
+          apiClient.rpc('get_store_features', { _store_id: normalizedStore.id }),
         ]);
         if (licData && typeof licData === 'object') {
           licenseStatus = licData as unknown as LicenseInfo;
@@ -1606,14 +1814,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
         console.error('License refresh after store creation failed:', e);
       }
 
-      setState(prev => ({
-        ...prev,
-        stores: [...prev.stores, newStore],
-        currentStore: newStore,
-        licenseStatus,
-        storeFeatures,
-      }));
-      return newStore;
+      setState(prev => {
+        const nextStores = [...prev.stores, normalizedStore];
+        try {
+          localStorage.setItem('cached_stores', JSON.stringify(nextStores));
+        } catch (_) {}
+        return {
+          ...prev,
+          stores: nextStores,
+          currentStore: normalizedStore,
+          licenseStatus,
+          storeFeatures,
+        };
+      });
+      return normalizedStore;
     }
     return null;
   }, [state.session, state.stores]);
@@ -1685,11 +1899,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const updateStore = useCallback(async (id: string, updates: Partial<Store>) => {
     const { error } = await apiClient.from('stores').update(updates as any).eq('id', id);
     if (!error) {
-      setState(prev => ({
-        ...prev,
-        stores: prev.stores.map(s => s.id === id ? { ...s, ...updates } : s),
-        currentStore: prev.currentStore?.id === id ? { ...prev.currentStore, ...updates } : prev.currentStore,
-      }));
+      setState(prev => {
+        const nextStores = prev.stores.map(s => s.id === id ? { ...s, ...updates } : s);
+        const nextCurrentStore = prev.currentStore?.id === id ? { ...prev.currentStore, ...updates } : prev.currentStore;
+        if (typeof localStorage !== 'undefined') {
+          try {
+            localStorage.setItem('cached_stores', JSON.stringify(nextStores));
+          } catch (_) {}
+        }
+        return {
+          ...prev,
+          stores: nextStores,
+          currentStore: nextCurrentStore,
+        };
+      });
     }
   }, []);
 
@@ -1699,19 +1922,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [state.currentStore, loadStoreData]);
 
   const addStaffAccount = useCallback(async (staff: Omit<StaffAccount, 'id' | 'created_at'> & { password?: string }) => {
+    const normalizedStaff = {
+      ...staff,
+      email: normalizeEmail(staff.email || ''),
+    };
     const isBrowserOffline = typeof navigator !== 'undefined' && !navigator.onLine;
 
     if (isBrowserOffline) {
-      const storeId = staff.store_id || state.currentStore?.id || '';
+      const storeId = normalizedStaff.store_id || state.currentStore?.id || '';
       const localId = `staff_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       const newStaff: StaffAccount = {
         id: localId,
         store_id: storeId,
-        name: staff.name,
-        email: staff.email,
-        phone: staff.phone || '',
-        role: staff.role || 'cashier',
-        is_active: staff.is_active ?? true,
+        name: normalizedStaff.name,
+        email: normalizedStaff.email,
+        phone: normalizedStaff.phone || '',
+        role: normalizedStaff.role || 'cashier',
+        is_active: normalizedStaff.is_active ?? true,
         created_at: new Date().toISOString(),
       };
 
@@ -1722,7 +1949,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         action: 'custom_post',
         url: '/api/auth/v1/create-staff',
         method: 'POST',
-        payload: staff,
+        payload: normalizedStaff,
       });
 
       setState(prev => ({ ...prev, staffAccounts: [...prev.staffAccounts, newStaff] }));
@@ -1730,8 +1957,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
 
     // Check user limit server-side before adding
-    if (staff.store_id) {
-      const { data: userCheck } = await apiClient.rpc('check_user_limit', { _store_id: staff.store_id });
+    if (normalizedStaff.store_id) {
+      const { data: userCheck } = await apiClient.rpc('check_user_limit', { _store_id: normalizedStaff.store_id });
       const result = userCheck as any;
       if (result && !result.allowed) {
         throw new Error(result.reason);
@@ -1748,26 +1975,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
           'X-Requested-With': 'XMLHttpRequest',
           'X-XSRF-TOKEN': getCsrfToken()
         },
-        body: JSON.stringify(staff)
+        body: JSON.stringify(normalizedStaff)
       });
 
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.message || err.error || 'Failed to create staff account');
+        const err = await res.json().catch(() => ({}));
+        const firstValidationErr = err?.errors && typeof err.errors === 'object'
+          ? Object.values(err.errors).flat().find(Boolean)
+          : null;
+        const serverErr: any = new Error(String(firstValidationErr || err.message || err.error || 'Failed to create staff account'));
+        serverErr.isServerError = true;
+        throw serverErr;
       }
       const { staff: newStaff } = await res.json();
       setState(prev => ({ ...prev, staffAccounts: [...prev.staffAccounts, newStaff as StaffAccount] }));
     } catch (networkErr: any) {
-      const storeId = staff.store_id || state.currentStore?.id || '';
+      // Never swallow 4xx/5xx HTTP validation/permission errors as offline queue items
+      if (networkErr?.isServerError) {
+        throw networkErr;
+      }
+      const storeId = normalizedStaff.store_id || state.currentStore?.id || '';
       const localId = `staff_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       const newStaff: StaffAccount = {
         id: localId,
         store_id: storeId,
-        name: staff.name,
-        email: staff.email,
-        phone: staff.phone || '',
-        role: staff.role || 'cashier',
-        is_active: staff.is_active ?? true,
+        name: normalizedStaff.name,
+        email: normalizedStaff.email,
+        phone: normalizedStaff.phone || '',
+        role: normalizedStaff.role || 'cashier',
+        is_active: normalizedStaff.is_active ?? true,
         created_at: new Date().toISOString(),
       };
 
@@ -1778,7 +2014,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         action: 'custom_post',
         url: '/api/auth/v1/create-staff',
         method: 'POST',
-        payload: staff,
+        payload: normalizedStaff,
       });
 
       setState(prev => ({ ...prev, staffAccounts: [...prev.staffAccounts, newStaff] }));
@@ -1905,6 +2141,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       categories: state.categories,
       purchases: state.purchases,
       purchaseItems: state.purchaseItems,
+      dentalItems: state.dentalItems,
       accountTransfers: state.accountTransfers,
       user,
       login, logout, signup, resetPassword, setCurrentStore,
@@ -1921,31 +2158,85 @@ export function AppProvider({ children }: { children: ReactNode }) {
       currency, formatCurrency,
       addCategory, updateCategory, deleteCategory, recordPurchase,
     }}>
-      {state.currentStore?.primary_color && (
-        <style dangerouslySetInnerHTML={{
-          __html: `
-          :root {
-            --color-primary: ${state.currentStore.primary_color};
-            --color-secondary: ${state.currentStore.secondary_color || state.currentStore.primary_color};
+      {state.currentStore?.primary_color && (() => {
+        const hexToHslTokens = (hex: string, fallback: { h: number; s: number; l: number; isDark: boolean }) => {
+          const clean = String(hex || '').trim().replace('#', '');
+          const full = clean.length === 3
+            ? clean.split('').map(c => c + c).join('')
+            : clean;
+          if (!/^[0-9a-fA-F]{6}$/.test(full)) return fallback;
+          const r = parseInt(full.slice(0, 2), 16) / 255;
+          const g = parseInt(full.slice(2, 4), 16) / 255;
+          const b = parseInt(full.slice(4, 6), 16) / 255;
+          const max = Math.max(r, g, b);
+          const min = Math.min(r, g, b);
+          let h = 0;
+          let s = 0;
+          const l = (max + min) / 2;
+          if (max !== min) {
+            const d = max - min;
+            s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+            switch (max) {
+              case r: h = (g - b) / d + (g < b ? 6 : 0); break;
+              case g: h = (b - r) / d + 2; break;
+              case b: h = (r - g) / d + 4; break;
+            }
+            h /= 6;
           }
-          
-          /* Utility classes to enforce dynamic theme mapping if standard variables differ */
-          .bg-primary { background-color: var(--color-primary) !important; }
-          .text-primary { color: var(--color-primary) !important; }
-          .border-primary { border-color: var(--color-primary) !important; }
-          .ring-primary { --tw-ring-color: var(--color-primary) !important; }
-          
-          .bg-secondary { background-color: var(--color-secondary) !important; }
-          .text-secondary { color: var(--color-secondary) !important; }
-          .border-secondary { border-color: var(--color-secondary) !important; }
-          
-          .bg-primary-foreground { background-color: var(--color-secondary) !important; }
-          .text-primary-foreground { color: var(--color-secondary) !important; }
-          
-          .bg-secondary-foreground { background-color: var(--color-primary) !important; }
-          .text-secondary-foreground { color: var(--color-primary) !important; }
-        `}} />
-      )}
+          const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          return {
+            h: Math.round(h * 360),
+            s: Math.round(s * 100),
+            l: Math.round(l * 100),
+            isDark: luminance < 0.55,
+          };
+        };
+
+        const rawPrimary = state.currentStore.primary_color;
+        const rawSecondary = state.currentStore.secondary_color || rawPrimary;
+        const pHsl = hexToHslTokens(rawPrimary, { h: 240, s: 6, l: 10, isDark: true });
+        const sHsl = hexToHslTokens(rawSecondary, { h: 240, s: 5, l: 96, isDark: false });
+
+        const primaryFgHex = pHsl.isDark ? '#ffffff' : '#09090b';
+        const primaryFgHsl = pHsl.isDark ? '0 0% 98%' : '240 10% 3.9%';
+        const secondaryFgHex = sHsl.isDark ? '#ffffff' : '#09090b';
+        const secondaryFgHsl = sHsl.isDark ? '0 0% 98%' : '240 10% 3.9%';
+
+        return (
+          <style dangerouslySetInnerHTML={{
+            __html: `
+            :root, .dark {
+              --color-primary: ${rawPrimary};
+              --color-secondary: ${rawSecondary};
+              --color-primary-foreground: ${primaryFgHex};
+              --color-secondary-foreground: ${secondaryFgHex};
+              --primary: ${pHsl.h} ${pHsl.s}% ${pHsl.l}%;
+              --primary-foreground: ${primaryFgHsl};
+              --ring: ${pHsl.h} ${pHsl.s}% ${pHsl.l}%;
+              --sidebar-primary: ${pHsl.h} ${pHsl.s}% ${pHsl.l}%;
+              --sidebar-primary-foreground: ${primaryFgHsl};
+              --secondary: ${sHsl.h} ${sHsl.s}% ${sHsl.l}%;
+              --secondary-foreground: ${secondaryFgHsl};
+            }
+            
+            /* Utility classes to enforce dynamic theme mapping */
+            .bg-primary { background-color: var(--color-primary) !important; }
+            .text-primary { color: var(--color-primary) !important; }
+            .border-primary { border-color: var(--color-primary) !important; }
+            .ring-primary { --tw-ring-color: var(--color-primary) !important; }
+            
+            .bg-primary-foreground { background-color: var(--color-primary-foreground) !important; }
+            .text-primary-foreground { color: var(--color-primary-foreground) !important; }
+            
+            .bg-secondary { background-color: var(--color-secondary) !important; }
+            .text-secondary { color: var(--color-secondary) !important; }
+            .border-secondary { border-color: var(--color-secondary) !important; }
+            
+            .bg-secondary-foreground { background-color: var(--color-secondary-foreground) !important; }
+            .text-secondary-foreground { color: var(--color-secondary-foreground) !important; }
+          `}} />
+        );
+      })()}
       {children}
     </AppContext.Provider>
   );

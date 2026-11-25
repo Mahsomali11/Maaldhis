@@ -1,5 +1,7 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useApp } from '@/context/AppContext';
+import { api as apiClient } from '@/api';
+import { mapAccountToPaymentMethod } from '@/lib/accounting';
 import PageHeader from '@/components/PageHeader';
 import { Search, QrCode, Check, RefreshCw, AlertCircle, ShoppingBag } from 'lucide-react';
 import { toast } from 'sonner';
@@ -21,9 +23,36 @@ export default function ReturnsPage() {
   const [selectedItems, setSelectedItems] = useState<Record<string, number>>({});
   const [confirmReturn, setConfirmReturn] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [paymentAccounts, setPaymentAccounts] = useState<any[]>([]);
+  const [refundAccountId, setRefundAccountId] = useState<string>('');
 
   const sale = foundSale ? sales.find(s => s.id === foundSale) : null;
   const sItems = sale ? saleItems.filter(si => si.sale_id === sale.id) : [];
+
+  useEffect(() => {
+    if (!currentStore?.id) return;
+    apiClient
+      .from('payment_accounts')
+      .select('id, account_name, account_type, is_active')
+      .eq('store_id', currentStore.id)
+      .eq('is_active', true)
+      .order('created_at', { ascending: true })
+      .then(({ data }) => {
+        if (data) setPaymentAccounts(data);
+      });
+  }, [currentStore?.id]);
+
+  useEffect(() => {
+    if (paymentAccounts.length === 0) return;
+    const preferredId =
+      (sale?.payment_account_id && paymentAccounts.some(a => a.id === sale.payment_account_id)
+        ? sale.payment_account_id
+        : null) ||
+      paymentAccounts.find(a => a.account_type === 'Cash')?.id ||
+      paymentAccounts[0]?.id ||
+      '';
+    setRefundAccountId(preferredId);
+  }, [sale?.id, sale?.payment_account_id, paymentAccounts]);
 
   const handleSearch = () => {
     if (!receiptSearch.trim()) return;
@@ -55,6 +84,21 @@ export default function ReturnsPage() {
     .filter(si => selectedItems[si.id])
     .reduce((sum, si) => sum + (si.sell_price * (selectedItems[si.id] || 0)), 0);
 
+  const saleTax = Number(sale?.tax || 0);
+  const saleSubtotal = Number(sale?.subtotal || 0) || Math.max(0, Number(sale?.total || 0) - saleTax);
+  const proportionalTax = !sale
+    ? 0
+    : isFullReturn
+      ? saleTax
+      : saleSubtotal > 0 && saleTax > 0
+        ? Math.round((totalRefund / saleSubtotal) * saleTax * 100) / 100
+        : 0;
+  const totalReturnGross = Math.round((totalRefund + proportionalTax) * 100) / 100;
+  const saleOutstanding = Math.max(0, Number(sale?.outstanding_amount || 0));
+  const salePaid = Math.max(0, Number(sale?.paid_amount || 0));
+  const estimatedCreditReduction = Math.min(saleOutstanding, totalReturnGross);
+  const estimatedCashRefund = Math.min(salePaid, Math.max(0, Math.round((totalReturnGross - estimatedCreditReduction) * 100) / 100));
+
   const handleReturn = async () => {
     if (isSubmitting || !sale || Object.keys(selectedItems).length === 0) return;
     setIsSubmitting(true);
@@ -67,7 +111,16 @@ export default function ReturnsPage() {
           quantity: selectedItems[si.id],
           amount: si.sell_price * selectedItems[si.id],
         }));
-      await recordReturn(sale.id, returnItems, 'cash');
+      const selectedAcc = paymentAccounts.find(a => a.id === refundAccountId) || null;
+      const refundMethod = estimatedCashRefund > 0
+        ? mapAccountToPaymentMethod(selectedAcc)
+        : 'credit_adjustment';
+      await recordReturn(
+        sale.id,
+        returnItems,
+        refundMethod,
+        estimatedCashRefund > 0 ? (refundAccountId || undefined) : undefined
+      );
       toast.success(isFullReturn ? 'Full receipt returned & cancelled' : 'Partial return processed');
       setFoundSale(null);
       setReceiptSearch('');
@@ -283,9 +336,56 @@ export default function ReturnsPage() {
 
                 <div className="bg-destructive/5 rounded-2xl p-5 border border-destructive/20 relative overflow-hidden text-center">
                   <div className="absolute top-0 w-full h-1 bg-destructive"></div>
-                  <p className="text-xs font-bold text-destructive  capitalize tracking-widest mb-2">Total Refund</p>
-                  <p className="text-4xl font-black text-destructive">{formatCurrency(totalRefund)}</p>
+                  <p className="text-xs font-bold text-destructive  capitalize tracking-widest mb-2">
+                    {estimatedCreditReduction > 0 && estimatedCashRefund <= 0 ? 'Credit Reduced' : 'Cash Refund Due'}
+                  </p>
+                  <p className="text-4xl font-black text-destructive">
+                    {formatCurrency(estimatedCashRefund > 0 ? estimatedCashRefund : totalReturnGross)}
+                  </p>
+                  {(proportionalTax > 0 || estimatedCreditReduction > 0) && (
+                    <div className="mt-4 pt-3 border-t border-destructive/15 space-y-1.5 text-xs text-left">
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground font-medium">Items Return Value</span>
+                        <span className="font-bold text-foreground">{formatCurrency(totalRefund)}</span>
+                      </div>
+                      {proportionalTax > 0 && (
+                        <div className="flex justify-between">
+                          <span className="text-muted-foreground font-medium">Tax Adjustment</span>
+                          <span className="font-bold text-foreground">{formatCurrency(proportionalTax)}</span>
+                        </div>
+                      )}
+                      {estimatedCreditReduction > 0 && (
+                        <div className="flex justify-between text-amber-600 dark:text-amber-400">
+                          <span className="font-semibold">Credit / Debt Reduced</span>
+                          <span className="font-bold">-{formatCurrency(estimatedCreditReduction)}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground font-medium">Cash Refunded</span>
+                        <span className="font-black text-destructive">{formatCurrency(estimatedCashRefund)}</span>
+                      </div>
+                    </div>
+                  )}
                 </div>
+
+                {estimatedCashRefund > 0 && paymentAccounts.length > 0 && (
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block">
+                      Refund From Account
+                    </label>
+                    <select
+                      value={refundAccountId}
+                      onChange={(e) => setRefundAccountId(e.target.value)}
+                      className="w-full h-11 px-3 rounded-xl border border-input bg-background text-sm font-semibold text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
+                    >
+                      {paymentAccounts.map(acc => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.account_name} ({acc.account_type})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 <button 
                   onClick={() => setConfirmReturn(true)}
@@ -326,11 +426,17 @@ export default function ReturnsPage() {
              </div>
             <AlertDialogTitle className="text-center text-xl font-black">Confirm Return</AlertDialogTitle>
             <AlertDialogDescription className="text-center text-base">
-              {isFullReturn
-                ? 'This will cancel the entire receipt and return all items to inventory. This cannot be undone.'
-                : `This will return the selected items and process a refund of `}
-                {!isFullReturn && <span className="font-black text-foreground">{formatCurrency(totalRefund)}</span>}
-                {!isFullReturn && `. This cannot be undone.`}
+              {estimatedCreditReduction > 0 && estimatedCashRefund <= 0
+                ? `This will reduce the customer's unpaid credit balance by `
+                : estimatedCreditReduction > 0
+                  ? `This will reduce unpaid credit by ${formatCurrency(estimatedCreditReduction)} and refund `
+                  : isFullReturn
+                    ? 'This will cancel the entire receipt, return items to inventory, and refund '
+                    : `This will return the selected items and process a cash refund of `}
+              <span className="font-black text-foreground">
+                {formatCurrency(estimatedCashRefund > 0 ? estimatedCashRefund : totalReturnGross)}
+              </span>
+              {`. This cannot be undone.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter className="flex-col sm:flex-row gap-2 mt-6">

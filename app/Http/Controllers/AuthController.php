@@ -6,6 +6,10 @@ use Illuminate\Http\Request;
 use App\Models\User;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
+use App\Support\PerformanceCache;
+use App\Support\ValidationHelper;
+use App\Services\RegistrationOtpService;
+use Illuminate\Support\Facades\DB;
 
 class AuthController extends Controller
 {
@@ -42,24 +46,92 @@ class AuthController extends Controller
         ]);
     }
 
-    public function signup(Request $request)
+    public function sendRegistrationOtp(Request $request, RegistrationOtpService $otpService)
     {
+        $email = ValidationHelper::normalizeEmail($request->input('email'));
+        $request->merge(['email' => $email]);
+        $isResend = $request->boolean('resend');
+
+        $rules = [
+            'email' => ValidationHelper::emailRules(true, 'unique:users,email'),
+            'fullName' => 'nullable|string|max:255',
+        ];
+        if (!$isResend) {
+            $rules['password'] = 'required|min:6';
+        }
+
+        $request->validate($rules);
+
+        $result = $otpService->sendOtp($email, (string) $request->input('fullName', ''), $isResend);
+        return response()->json($result, $result['status'] ?? 200);
+    }
+
+    public function verifyRegistrationOtp(Request $request, RegistrationOtpService $otpService)
+    {
+        $email = ValidationHelper::normalizeEmail($request->input('email'));
+        $request->merge(['email' => $email]);
+
         $request->validate([
-            'email' => 'required|email|unique:users',
-            'password' => 'required|min:6',
+            'email' => ValidationHelper::emailRules(true, 'unique:users,email'),
+            'otp' => 'required|string',
         ]);
+
+        $result = $otpService->verifyOtp($email, (string) $request->input('otp', ''));
+        if (empty($result['verified'])) {
+            return response()->json([
+                'verified' => false,
+                'message' => $result['message'],
+                'errors' => ['otp' => [$result['message']]],
+            ], $result['status'] ?? 422);
+        }
+
+        return response()->json([
+            'verified' => true,
+            'email' => $email,
+            'verification_token' => $result['verification_token'],
+            'message' => 'Email verified successfully.',
+        ], 200);
+    }
+
+    public function signup(Request $request, RegistrationOtpService $otpService)
+    {
+        $email = ValidationHelper::normalizeEmail($request->input('email'));
+        $request->merge(['email' => $email]);
+
+        $request->validate([
+            'email' => ValidationHelper::emailRules(true, 'unique:users,email'),
+            'password' => 'required|min:6',
+            'verification_token' => 'required|string',
+        ]);
+
+        $verifiedRecord = $otpService->findValidVerifiedRecord($email, (string) $request->input('verification_token'));
+        if (!$verifiedRecord) {
+            return response()->json([
+                'message' => 'Please verify your email address with the 6-digit verification code before creating an account.',
+                'errors' => [
+                    'email' => ['Please verify your email address with the 6-digit verification code before creating an account.'],
+                ],
+            ], 422);
+        }
 
         $data = $request->all();
         $options = $data['options']['data'] ?? [];
 
-        $user = User::create([
-            'email' => $request->email,
-            'password' => Hash::make($request->password),
-            'name' => $options['full_name'] ?? '',
-            'full_name' => $options['full_name'] ?? '',
-            'phone' => $options['phone'] ?? '',
-        ]);
+        $user = DB::transaction(function () use ($email, $request, $options, $verifiedRecord) {
+            $createdUser = User::create([
+                'email' => $email,
+                'password' => Hash::make($request->password),
+                'name' => $options['full_name'] ?? '',
+                'full_name' => $options['full_name'] ?? '',
+                'phone' => $options['phone'] ?? '',
+                'email_verified_at' => $verifiedRecord->verified_at ?? now(),
+            ]);
 
+            $verifiedRecord->delete();
+            return $createdUser;
+        });
+
+        PerformanceCache::forgetUserAccessContext((string) $user->id);
         $token = $user->createToken('auth_token')->plainTextToken;
 
         return response()->json([
@@ -72,36 +144,65 @@ class AuthController extends Controller
         ]);
     }
 
-    public function signupWithStore(Request $request)
+    public function signupWithStore(Request $request, RegistrationOtpService $otpService)
     {
+        $email = ValidationHelper::normalizeEmail($request->input('email'));
+        $request->merge(['email' => $email]);
+
         $request->validate([
-            'email' => 'required|email|unique:users',
+            'email' => ValidationHelper::emailRules(true, 'unique:users,email'),
             'password' => 'required|min:6',
             'storeName' => 'required',
+            'verification_token' => 'required|string',
         ]);
 
-        $user = User::create([
-            'email' => $request->email,
-            'password' => Hash::make($request->password),
-            'name' => $request->fullName ?? '',
-            'full_name' => $request->fullName ?? '',
-            'phone' => $request->phone ?? '',
-        ]);
+        $verifiedRecord = $otpService->findValidVerifiedRecord($email, (string) $request->input('verification_token'));
+        if (!$verifiedRecord) {
+            return response()->json([
+                'message' => 'Please verify your email address with the 6-digit verification code before creating your account.',
+                'errors' => [
+                    'email' => ['Please verify your email address with the 6-digit verification code before creating your account.'],
+                ],
+            ], 422);
+        }
 
-        $rawBusinessType = $request->input('businessType', $request->input('business_type', 'standard_retail'));
-        $businessType = in_array($rawBusinessType, ['standard_retail', 'grocery_bulk', 'dental_clinic'], true)
-            ? $rawBusinessType
-            : 'standard_retail';
+        $rawBusinessType = $request->input('businessType', $request->input('business_type', ''));
+        $resolvedModel = PerformanceCache::resolveActiveBusinessModel(is_string($rawBusinessType) ? $rawBusinessType : null, false);
+        if (!$resolvedModel) {
+            $msg = 'Selected business model is invalid or inactive. Please choose an available business model.';
+            return response()->json([
+                'message' => $msg,
+                'errors' => ['businessType' => [$msg]],
+            ], 422);
+        }
+        $businessType = $resolvedModel['slug'];
+        $hasPharmacyModule = ($businessType === 'pharmacy') || !empty($resolvedModel['has_pharmacy_module']);
 
-        $store = \App\Models\Store::create([
-            'owner_user_id' => $user->id,
-            'store_name' => $request->storeName,
-            'phone' => $request->storePhone ?? '',
-            'location' => $request->storeLocation ?? '',
-            'currency' => $request->currency ?? 'KSh',
-            'business_type' => $businessType,
-        ]);
+        [$user, $store] = DB::transaction(function () use ($email, $request, $businessType, $hasPharmacyModule, $verifiedRecord) {
+            $createdUser = User::create([
+                'email' => $email,
+                'password' => Hash::make($request->password),
+                'name' => $request->fullName ?? '',
+                'full_name' => $request->fullName ?? '',
+                'phone' => $request->phone ?? '',
+                'email_verified_at' => $verifiedRecord->verified_at ?? now(),
+            ]);
 
+            $createdStore = \App\Models\Store::create([
+                'owner_user_id' => $createdUser->id,
+                'store_name' => $request->storeName,
+                'phone' => $request->storePhone ?? '',
+                'location' => $request->storeLocation ?? '',
+                'currency' => $request->currency ?? 'KSh',
+                'business_type' => $businessType,
+                'has_pharmacy_module' => $hasPharmacyModule,
+            ]);
+
+            $verifiedRecord->delete();
+            return [$createdUser, $createdStore];
+        });
+
+        PerformanceCache::forgetUserAccessContext((string) $user->id);
         $token = $user->createToken('auth_token')->plainTextToken;
 
         return response()->json([
@@ -123,19 +224,22 @@ class AuthController extends Controller
 
     public function createStaff(Request $request)
     {
+        $email = ValidationHelper::normalizeEmail($request->input('email'));
+        $request->merge(['email' => $email]);
+
         $request->validate([
-            'email' => 'required|email|unique:users',
+            'email' => ValidationHelper::emailRules(true, 'unique:users,email'),
             'password' => 'required|min:6',
             'full_name' => 'required',
             'store_id' => 'required',
             'role' => 'required',
         ]);
 
-        return \Illuminate\Support\Facades\DB::transaction(function () use ($request) {
+        return \Illuminate\Support\Facades\DB::transaction(function () use ($request, $email) {
             // Create the user
             $user = User::create([
                 'id' => (string) \Illuminate\Support\Str::uuid(),
-                'email' => $request->email,
+                'email' => $email,
                 'password' => Hash::make($request->password),
                 'name' => $request->full_name,
                 'full_name' => $request->full_name,
@@ -148,15 +252,20 @@ class AuthController extends Controller
                 'user_id' => $user->id,
                 'store_id' => $request->store_id,
                 'full_name' => $request->full_name,
-                'email' => $request->email,
+                'email' => $email,
                 'phone' => $request->phone ?? '',
                 'role' => $request->role,
                 'is_active' => true,
             ]);
 
-            // If the store is a dental clinic and staff role is dentist, automatically create Doctor profile
+            PerformanceCache::forgetUserAccessContext((string) $user->id);
+
+            // If the store is a dental clinic or pharmacy and staff role is a clinical prescriber/doctor, automatically create Doctor profile
             $store = \App\Models\Store::find($request->store_id);
-            if ($store && $store->business_type === 'dental_clinic' && in_array($staff->role, ['dentist', 'dental_doctor'], true)) {
+            $isDental = $store && in_array($store->business_type, ['dental_clinic', 'dental'], true);
+            $isPharmacy = $store && ($store->business_type === 'pharmacy' || (!empty($store->has_pharmacy_module) && !$isDental));
+
+            if ($isDental && in_array($staff->role, ['dentist', 'dental_doctor'], true)) {
                 \App\Models\Doctor::firstOrCreate(
                     ['store_id' => $store->id, 'email' => $staff->email],
                     [
@@ -165,6 +274,20 @@ class AuthController extends Controller
                         'user_id' => $user->id,
                         'name' => $staff->full_name,
                         'specialization' => 'General Dentist',
+                        'phone' => $staff->phone ?? '',
+                        'working_hours' => 'Mon - Sat: 09:00 AM - 05:00 PM',
+                        'is_active' => true,
+                    ]
+                );
+            } elseif ($isPharmacy && in_array($staff->role, ['doctor', 'resident_doctor'], true)) {
+                \App\Models\Doctor::firstOrCreate(
+                    ['store_id' => $store->id, 'email' => $staff->email],
+                    [
+                        'id' => (string) \Illuminate\Support\Str::uuid(),
+                        'staff_account_id' => $staff->id,
+                        'user_id' => $user->id,
+                        'name' => $staff->full_name,
+                        'specialization' => 'General Physician',
                         'phone' => $staff->phone ?? '',
                         'working_hours' => 'Mon - Sat: 09:00 AM - 05:00 PM',
                         'is_active' => true,

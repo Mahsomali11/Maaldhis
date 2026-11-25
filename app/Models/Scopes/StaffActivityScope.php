@@ -25,7 +25,8 @@ class StaffActivityScope implements Scope
         if (!$user) return;
 
         $ctx = \App\Support\PerformanceCache::getUserAccessContext($user->id, $user->email ?? null);
-        if ($ctx['is_admin'] || $ctx['is_owner']) {
+        $role = strtolower((string) ($ctx['role'] ?? ''));
+        if ($ctx['is_admin'] || $ctx['is_owner'] || in_array($role, ['pharmacy_manager', 'clinic_admin'], true)) {
             return;
         }
 

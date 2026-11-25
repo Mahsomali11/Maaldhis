@@ -7,8 +7,14 @@ export function useFeatureAccess() {
   const hasFeature = (key: FeatureKey): boolean => {
     // Note: License active status is now handled separately by isLicenseActive flag.
     // hasFeature STRICTLY checks if a feature is included in the plan.
-    // If we have a license but it's totally unknown (backward compat), allow all
-    if (!licenseStatus || licenseStatus.status === 'none' || licenseStatus.plan_name === 'None') {
+    // If no license or offline/fallback active status is loaded and no feature restrictions are defined, allow access
+    if (
+      !licenseStatus ||
+      licenseStatus.status === 'none' ||
+      licenseStatus.plan_name === 'None' ||
+      licenseStatus.plan_name === 'Free' ||
+      licenseStatus.plan_name === 'Offline Active'
+    ) {
        if (!storeFeatures || Object.keys(storeFeatures).length === 0) return true;
     }
 
@@ -16,6 +22,17 @@ export function useFeatureAccess() {
     if (
       currentStore?.business_type === 'dental_clinic' &&
       (key === 'dental_patients' || key === 'dental_appointments' || key === 'dental_charting' || key === 'dental_billing' || key === 'dental_catalog' || key === 'purchases' || key === 'suppliers')
+    ) {
+      return storeFeatures?.[key] !== false;
+    }
+
+    // For Pharmacy stores, Patients & Doctors modules are enabled unless explicitly disabled in plan
+    const isPharmacy =
+      currentStore?.business_type === 'pharmacy' ||
+      (currentStore?.business_type !== 'dental_clinic' && Boolean(currentStore?.has_pharmacy_module));
+    if (
+      isPharmacy &&
+      (key === 'pharmacy_patients' || key === 'pharmacy_doctors')
     ) {
       return storeFeatures?.[key] !== false;
     }

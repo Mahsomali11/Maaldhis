@@ -2,9 +2,10 @@ import { useState, useEffect } from 'react';
 import { router, usePage } from '@inertiajs/react';
 import PageHeader from '@/components/PageHeader';
 import { useApp } from '@/context/AppContext';
-import { Trash2, UserPlus, X, Pencil, Plus, Search, ShieldAlert, BadgeCheck, LayoutGrid, Eye, Stethoscope, Calendar, Receipt } from 'lucide-react';
+import { Trash2, UserPlus, X, Pencil, Plus, Search, ShieldAlert, BadgeCheck, LayoutGrid, Eye, Stethoscope, Calendar, Receipt, Pill, ShoppingCart } from 'lucide-react';
 import StaffActivityDashboard from '@/components/StaffActivityDashboard';
 import { toast } from 'sonner';
+import { isValidEmail, normalizeEmail } from '@/lib/validation';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,6 +24,9 @@ export default function StaffAccountsPage() {
   const navigate = (url: string) => router.visit(url);
   const userRole = user?.role || 'owner';
   const isDentalClinic = currentStore?.business_type === 'dental_clinic';
+  const isPharmacyStore = currentStore?.business_type === 'pharmacy' || (!isDentalClinic && Boolean(currentStore?.has_pharmacy_module));
+  const isDentalMode = isDentalClinic || currentStore?.business_type === 'dental';
+  const showRetailActivityView = !isDentalMode && !isPharmacyStore;
 
   const currentUserId = String(pageAuthUser?.id || user?.id || '').trim();
   const currentUserEmail = String(pageAuthUser?.email || user?.email || '').trim().toLowerCase();
@@ -43,7 +47,7 @@ export default function StaffAccountsPage() {
   };
 
   useEffect(() => {
-    if (userRole !== 'owner' && userRole !== 'admin' && userRole !== 'clinic_admin') {
+    if (userRole !== 'owner' && userRole !== 'admin' && userRole !== 'clinic_admin' && userRole !== 'pharmacy_manager') {
       toast.error('Forbidden: You do not have permission to manage Staff Accounts.');
       navigate('/dashboard');
     }
@@ -54,11 +58,17 @@ export default function StaffAccountsPage() {
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState<string>('cashier');
+  const [role, setRole] = useState<string>(isPharmacyStore ? 'pharmacist' : isDentalClinic ? 'dentist' : 'cashier');
   const [storeId, setStoreId] = useState<string>(currentStore?.id || '');
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [viewingStaffId, setViewingStaffId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    if (!showRetailActivityView && viewingStaffId) {
+      setViewingStaffId(null);
+    }
+  }, [showRetailActivityView, viewingStaffId]);
 
   const storeStaff = staffAccounts.filter(s => 
      s.store_id === currentStore?.id &&
@@ -68,12 +78,16 @@ export default function StaffAccountsPage() {
   
   const staffToDelete = deleteId ? staffAccounts.find(s => s.id === deleteId) : null;
 
+  const modalStore = stores.find(s => s.id === storeId) || currentStore;
+  const isModalDental = modalStore?.business_type === 'dental_clinic';
+  const isModalPharmacy = modalStore?.business_type === 'pharmacy' || (!isModalDental && Boolean(modalStore?.has_pharmacy_module));
+
   const resetForm = () => {
     setName('');
     setEmail('');
     setPhone('');
     setPassword('');
-    setRole(isDentalClinic ? 'dentist' : 'cashier');
+    setRole(isPharmacyStore ? 'pharmacist' : isDentalClinic ? 'dentist' : 'cashier');
     setStoreId(currentStore?.id || '');
     setEditingId(null);
   };
@@ -95,8 +109,13 @@ export default function StaffAccountsPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !email.trim()) {
+    const normalizedEmail = normalizeEmail(email);
+    if (!name.trim() || !normalizedEmail) {
       toast.error('Name and email are required');
+      return;
+    }
+    if (!isValidEmail(normalizedEmail)) {
+      toast.error('Please enter a valid email address (e.g. name@example.com).');
       return;
     }
     try {
@@ -110,7 +129,7 @@ export default function StaffAccountsPage() {
         }
         await updateStaffAccount(editingId, {
           full_name: name.trim(),
-          email: email.trim(),
+          email: normalizedEmail,
           phone: phone.trim(),
           role: role as any,
           store_id: storeId,
@@ -125,7 +144,7 @@ export default function StaffAccountsPage() {
         await addStaffAccount({
           store_id: storeId || currentStore?.id || '',
           full_name: name.trim(),
-          email: email.trim(),
+          email: normalizedEmail,
           phone: phone.trim(),
           role: role as any,
           is_active: true,
@@ -197,6 +216,34 @@ export default function StaffAccountsPage() {
       }
     }
 
+    if (r === 'pharmacy_manager') {
+      return (
+        <span className="inline-flex items-center gap-1 bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20 px-2.5 py-0.5 rounded-full text-[10px] font-bold capitalize tracking-widest">
+          <ShieldAlert size={10} /> Pharmacy Manager
+        </span>
+      );
+    }
+    if (r === 'doctor' || r === 'resident_doctor') {
+      return (
+        <span className="inline-flex items-center gap-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 px-2.5 py-0.5 rounded-full text-[10px] font-bold capitalize tracking-widest">
+          <Stethoscope size={10} /> Resident Doctor
+        </span>
+      );
+    }
+    if (r === 'pharmacist') {
+      return (
+        <span className="inline-flex items-center gap-1 bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20 px-2.5 py-0.5 rounded-full text-[10px] font-bold capitalize tracking-widest">
+          <Pill size={10} /> Pharmacist
+        </span>
+      );
+    }
+    if (r === 'dispensary_tech' || r === 'dispenser') {
+      return (
+        <span className="inline-flex items-center gap-1 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20 px-2.5 py-0.5 rounded-full text-[10px] font-bold capitalize tracking-widest">
+          <ShoppingCart size={10} /> Dispensary Tech
+        </span>
+      );
+    }
     if (r === 'admin') return <span className="inline-flex items-center gap-1 bg-info/10 text-info border border-info/20 px-2.5 py-0.5 rounded-full text-[10px] font-bold capitalize tracking-widest"><ShieldAlert size={10} /> Admin</span>;
     if (r === 'inventory_manager') return <span className="inline-flex items-center gap-1 bg-warning/10 text-warning border border-warning/20 px-2.5 py-0.5 rounded-full text-[10px] font-bold capitalize tracking-widest"><LayoutGrid size={10} /> Inventory</span>;
     if (r === 'owner') return <span className="inline-flex items-center gap-1 bg-primary/10 text-primary border border-primary/20 px-2.5 py-0.5 rounded-full text-[10px] font-bold capitalize tracking-widest"><ShieldAlert size={10} /> Owner</span>;
@@ -207,7 +254,9 @@ export default function StaffAccountsPage() {
 
   return (
     <div className="min-h-screen bg-[#F8F9FA] dark:bg-background pb-12">
-      {viewingStaff && <StaffActivityDashboard staff={viewingStaff} onClose={() => setViewingStaffId(null)} />}
+      {showRetailActivityView && viewingStaff && (
+        <StaffActivityDashboard staff={viewingStaff} onClose={() => setViewingStaffId(null)} />
+      )}
       <PageHeader 
         title="Staff Accounts" 
         rightAction={
@@ -219,6 +268,15 @@ export default function StaffAccountsPage() {
               >
                 <Stethoscope size={16} />
                 <span>Doctors Directory</span>
+              </button>
+            )}
+            {isPharmacyStore && (
+              <button
+                onClick={() => navigate('/pharmacy/doctors')}
+                className="hidden sm:flex items-center gap-1.5 px-4 py-2.5 bg-muted hover:bg-muted/80 text-foreground border border-border rounded-xl text-sm font-semibold transition-all shadow-sm"
+              >
+                <Stethoscope size={16} />
+                <span>Doctors & Prescribers</span>
               </button>
             )}
             <button 
@@ -302,13 +360,15 @@ export default function StaffAccountsPage() {
                         </td>
                         <td className="px-6 py-5 text-right">
                           <div className="flex items-center justify-end gap-2">
-                            <button 
-                              onClick={() => setViewingStaffId(staff.id)} 
-                              className="w-10 h-10 rounded-xl bg-muted text-muted-foreground hover:text-primary hover:bg-primary/10 flex items-center justify-center transition-colors"
-                              title="View Activity"
-                            >
-                              <Eye size={16} />
-                            </button>
+                            {showRetailActivityView && (
+                              <button 
+                                onClick={() => setViewingStaffId(staff.id)} 
+                                className="w-10 h-10 rounded-xl bg-muted text-muted-foreground hover:text-primary hover:bg-primary/10 flex items-center justify-center transition-colors"
+                                title="View Activity"
+                              >
+                                <Eye size={16} />
+                              </button>
+                            )}
                             {!isSelf && (
                               <>
                                 <button 
@@ -371,30 +431,34 @@ export default function StaffAccountsPage() {
                            <span className="text-xs font-bold text-foreground">{staff.phone || '—'}</span>
                         </div>
                      </div>
-                     <div className="flex gap-2">
-                        <button 
-                          onClick={() => setViewingStaffId(staff.id)} 
-                          className="flex-1 py-2.5 rounded-xl bg-muted text-foreground hover:bg-accent text-xs font-bold flex items-center justify-center gap-2 transition-colors"
-                        >
-                          <Eye size={14} /> View
-                        </button>
-                        {!isSelf && (
-                          <>
+                     {(showRetailActivityView || !isSelf) && (
+                       <div className="flex gap-2">
+                          {showRetailActivityView && (
                             <button 
-                              onClick={() => openEdit(staff)} 
+                              onClick={() => setViewingStaffId(staff.id)} 
                               className="flex-1 py-2.5 rounded-xl bg-muted text-foreground hover:bg-accent text-xs font-bold flex items-center justify-center gap-2 transition-colors"
                             >
-                              <Pencil size={14} /> Edit
+                              <Eye size={14} /> View
                             </button>
-                            <button 
-                              onClick={() => setDeleteId(staff.id)} 
-                              className="flex-1 py-2.5 rounded-xl bg-destructive/10 text-destructive hover:bg-destructive/20 text-xs font-bold flex items-center justify-center gap-2 transition-colors"
-                            >
-                              <Trash2 size={14} /> Remove
-                            </button>
-                          </>
-                        )}
-                     </div>
+                          )}
+                          {!isSelf && (
+                            <>
+                              <button 
+                                onClick={() => openEdit(staff)} 
+                                className="flex-1 py-2.5 rounded-xl bg-muted text-foreground hover:bg-accent text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                              >
+                                <Pencil size={14} /> Edit
+                              </button>
+                              <button 
+                                onClick={() => setDeleteId(staff.id)} 
+                                className="flex-1 py-2.5 rounded-xl bg-destructive/10 text-destructive hover:bg-destructive/20 text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                              >
+                                <Trash2 size={14} /> Remove
+                              </button>
+                            </>
+                          )}
+                       </div>
+                     )}
                   </div>
                   );
                })}
@@ -415,7 +479,13 @@ export default function StaffAccountsPage() {
                  <ShieldAlert size={14} /> Role Permissions
               </h4>
               <div className="space-y-6">
-                {(isDentalClinic ? [
+                {(isPharmacyStore ? [
+                  { name: 'Owner', desc: 'Full access to everything', icon: ShieldAlert, color: 'text-primary bg-primary/10' },
+                  { name: 'Pharmacy Manager', desc: 'Inventory, batch quarantine, reports, and staff', icon: ShieldAlert, color: 'text-purple-600 dark:text-purple-400 bg-purple-500/10' },
+                  { name: 'Pharmacist', desc: 'Full dispensing, prescription fulfillment, drug catalog write access', icon: Pill, color: 'text-teal-600 dark:text-teal-400 bg-teal-500/10' },
+                  { name: 'Resident Doctor', desc: 'Manage patients, assign diagnoses, and issue prescriptions', icon: Stethoscope, color: 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10' },
+                  { name: 'Dispensary Tech', desc: 'Dispensing POS & Batch inspection', icon: ShoppingCart, color: 'text-cyan-600 dark:text-cyan-400 bg-cyan-500/10' },
+                ] : isDentalClinic ? [
                   { name: 'Owner', desc: 'Full access to everything', icon: ShieldAlert, color: 'text-primary bg-primary/10' },
                   { name: 'Clinic Admin / Manager', desc: 'Manage clinic operations, staff, and reports', icon: ShieldAlert, color: 'text-info bg-info/10' },
                   { name: 'Dental Doctor / Dentist', desc: 'Manage patients, appointments, dental charts (odontogram), and treatment billing', icon: Stethoscope, color: 'text-cyan-600 dark:text-cyan-400 bg-cyan-500/10' },
@@ -513,7 +583,16 @@ export default function StaffAccountsPage() {
                   <label className="text-[11px] font-bold text-muted-foreground  capitalize tracking-widest block">Store Assignment</label>
                   <select 
                     value={storeId} 
-                    onChange={e => setStoreId(e.target.value)}
+                    onChange={e => {
+                      const nextStoreId = e.target.value;
+                      setStoreId(nextStoreId);
+                      if (!editingId) {
+                        const targetSt = stores.find(s => s.id === nextStoreId);
+                        const targetDental = targetSt?.business_type === 'dental_clinic';
+                        const targetPharm = targetSt?.business_type === 'pharmacy' || (!targetDental && Boolean(targetSt?.has_pharmacy_module));
+                        setRole(targetPharm ? 'pharmacist' : targetDental ? 'dentist' : 'cashier');
+                      }
+                    }}
                     className="w-full px-4 h-12 rounded-xl border border-input bg-background text-sm text-foreground font-medium focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all shadow-sm"
                   >
                     <option value="" disabled>Select Store</option>
@@ -530,7 +609,17 @@ export default function StaffAccountsPage() {
                     onChange={e => setRole(e.target.value)}
                     className="w-full px-4 h-12 rounded-xl border border-input bg-background text-sm text-foreground font-medium focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all shadow-sm"
                   >
-                    {isDentalClinic ? (
+                    {isModalPharmacy ? (
+                      <>
+                        <option value="pharmacist">Pharmacist</option>
+                        <option value="doctor">Resident Doctor / Prescriber</option>
+                        <option value="dispensary_tech">Dispensary Tech</option>
+                        <option value="pharmacy_manager">Pharmacy Manager</option>
+                        {!['pharmacist', 'doctor', 'dispensary_tech', 'pharmacy_manager'].includes(role) && (
+                          <option value={role}>{role.replace(/_/g, ' ')} (Legacy)</option>
+                        )}
+                      </>
+                    ) : isModalDental ? (
                       <>
                         <option value="admin">Clinic Admin / Manager</option>
                         <option value="dentist">Dental Doctor / Dentist</option>

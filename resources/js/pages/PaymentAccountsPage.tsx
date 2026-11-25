@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useApp } from '@/context/AppContext';
+import { buildStoreAccountTransactions, calculateMetricsByAccount } from '@/lib/accounting';
 import PageHeader from '@/components/PageHeader';
 import { api as apiClient } from '@/api';
 import { toast } from 'sonner';
@@ -33,7 +34,7 @@ interface PaymentAccount {
 const ACCOUNT_TYPES = ['Cash', 'Mobile Money', 'Bank', 'Card', 'Digital Wallet'];
 
 export default function PaymentAccountsPage() {
-  const { currentStore, recordTransfer, accountTransfers, formatCurrency, sales, expenses, payments } = useApp();
+  const { currentStore, recordTransfer, accountTransfers, formatCurrency, sales, pharmacySales, expenses, payments, customerDebts } = useApp();
   const [accounts, setAccounts] = useState<PaymentAccount[]>([]);
   const [activeTab, setActiveTab] = useState<'accounts' | 'history'>('accounts');
   const [loading, setLoading] = useState(true);
@@ -248,24 +249,19 @@ export default function PaymentAccountsPage() {
     }
   };
 
+  const storeAccountTransactions = buildStoreAccountTransactions({
+    storeId: currentStore?.id,
+    accounts,
+    payments: payments || [],
+    sales: sales || [],
+    pharmacySales: pharmacySales || [],
+    expenses: expenses || [],
+    customerDebts: customerDebts || [],
+  });
+  const accountMetricsMap = calculateMetricsByAccount(storeAccountTransactions, accounts);
+
   const getAccountMetrics = (accountId: string) => {
-    const accSales = (sales || []).filter(s => s.payment_account_id === accountId && s.status !== 'voided');
-    const accExpenses = (expenses || []).filter(e => e.payment_account_id === accountId);
-    const accPayments = (payments || []).filter(p => p.payment_account_id === accountId && (!p.sale_id || p.payment_type !== 'sale'));
-
-    const salesInflow = accSales.reduce((sum, s) => sum + (Number(s.paid_amount) || 0), 0);
-    const paymentsInflow = accPayments.filter(p => p.direction !== 'out').reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
-    const totalInflow = salesInflow + paymentsInflow;
-
-    const expensesOutflow = accExpenses.reduce((sum, e) => {
-      if (e.status === 'reversed') return sum;
-      return sum + (Number(e.amount) || 0);
-    }, 0);
-    const paymentsOutflow = accPayments.filter(p => p.direction === 'out').reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
-    const totalOutflow = expensesOutflow + paymentsOutflow;
-
-    const netBalance = totalInflow - totalOutflow;
-    return { totalInflow, totalOutflow, netBalance };
+    return accountMetricsMap.get(accountId) || { totalInflow: 0, totalOutflow: 0, netBalance: 0 };
   };
 
   const accountToDelete = deleteId ? accounts.find(a => a.id === deleteId) : null;

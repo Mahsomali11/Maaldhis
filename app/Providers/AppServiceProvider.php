@@ -103,5 +103,44 @@ class AppServiceProvider extends ServiceProvider
                 // Ignore if DB is temporarily unreachable; will retry on next request
             }
         }
+
+        $pharmacyBusinessTypeFlag = rtrim(sys_get_temp_dir(), '\\/') . DIRECTORY_SEPARATOR . 'maaldhis_storage' . DIRECTORY_SEPARATOR . 'schema_pharmacy_business_type_v1.flag';
+        if (!is_file($pharmacyBusinessTypeFlag)) {
+            try {
+                $pharmacyMigration = include base_path('database/migrations/2026_11_09_213000_fix_pharmacy_stores_business_type.php');
+                if (is_object($pharmacyMigration) && method_exists($pharmacyMigration, 'up')) {
+                    $pharmacyMigration->up();
+                    @file_put_contents($pharmacyBusinessTypeFlag, date('c'));
+                }
+            } catch (\Throwable $e) {
+                // Ignore if DB is temporarily unreachable; will retry on next request
+            }
+        }
+
+        $pharmacySyncPaymentsFlag = rtrim(sys_get_temp_dir(), '\\/') . DIRECTORY_SEPARATOR . 'maaldhis_storage' . DIRECTORY_SEPARATOR . 'schema_pharmacy_sync_payments_v1.flag';
+        if (!is_file($pharmacySyncPaymentsFlag)) {
+            try {
+                $pharmSyncMigration = include base_path('database/migrations/2026_11_11_125000_sync_pharmacy_sales_payments.php');
+                if (is_object($pharmSyncMigration) && method_exists($pharmSyncMigration, 'up')) {
+                    $pharmSyncMigration->up();
+                    @file_put_contents($pharmacySyncPaymentsFlag, date('c'));
+                }
+            } catch (\Throwable $e) {
+                // Ignore if DB is temporarily unreachable; will retry on next request
+            }
+        }
+
+        $businessModelsFlag = rtrim(sys_get_temp_dir(), '\\/') . DIRECTORY_SEPARATOR . 'maaldhis_storage' . DIRECTORY_SEPARATOR . 'schema_business_models_v1.flag';
+        if (!is_file($businessModelsFlag)) {
+            try {
+                $bmMigration = include base_path('database/migrations/2026_11_21_120000_create_business_models_table.php');
+                if (is_object($bmMigration) && method_exists($bmMigration, 'up')) {
+                    $bmMigration->up();
+                    @file_put_contents($businessModelsFlag, date('c'));
+                }
+            } catch (\Throwable $e) {
+                // Ignore if DB is temporarily unreachable; will retry on next request
+            }
+        }
     }
 }

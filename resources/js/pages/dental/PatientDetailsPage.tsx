@@ -3,19 +3,63 @@ import { router } from '@inertiajs/react';
 import PageHeader from '@/components/PageHeader';
 import { useApp } from '@/context/AppContext';
 import { api as apiClient } from '@/api';
-import { cacheRecord, cacheRecords } from '@/lib/offline/indexedDb';
+import { cacheRecord, cacheRecords, getCachedRecords } from '@/lib/offline/indexedDb';
 import type { Patient, DentalTreatment, DentalChartEntry, Appointment, TreatmentLineItem } from '@/types';
 import { toast } from 'sonner';
 import {
   User, Phone, Mail, MapPin, Calendar, HeartPulse, Stethoscope,
   Printer, Edit2, AlertTriangle, CheckCircle2, Clock, DollarSign,
   ArrowLeft, Plus, Receipt, ShieldAlert, FileText, Check, X,
-  CreditCard, ChevronRight, Hash, Layers
+  CreditCard, ChevronRight, Hash, Layers, Pill
 } from 'lucide-react';
 
 interface Props {
   patientId: string;
   initialPatient?: Patient | null;
+  initialPaymentAccounts?: any[];
+}
+
+function formatPaymentAccountLabel(acc: any): string {
+  const baseName = acc.account_name || acc.name || 'Account';
+  const details = acc.account_number || acc.provider_name || acc.account_type;
+  return details && details !== baseName ? `${baseName} (${details})` : baseName;
+}
+
+function getMatchingAccountId(method: string, accounts: any[]): string {
+  if (!accounts.length) return '';
+  const m = method.toLowerCase();
+  const findBy = (predicate: (text: string, type: string) => boolean) =>
+    accounts.find(a => {
+      const text = `${a.account_name || ''} ${a.provider_name || ''}`.toLowerCase();
+      const type = (a.account_type || '').toLowerCase();
+      return predicate(text, type);
+    });
+
+  if (m === 'evc_plus' || m === 'zaad' || m === 'sahal' || m.includes('mobile') || m.includes('mpesa')) {
+    const keyword = m === 'evc_plus' ? 'evc' : m;
+    const match =
+      findBy(text => text.includes(keyword)) ||
+      findBy((text, type) =>
+        type.includes('mobile') ||
+        text.includes('mobile') ||
+        text.includes('evc') ||
+        text.includes('zaad') ||
+        text.includes('sahal') ||
+        text.includes('edahab')
+      );
+    if (match) return match.id;
+  } else if (m === 'cash') {
+    const match = findBy((text, type) => type.includes('cash') || text.includes('cash') || text.includes('drawer'));
+    if (match) return match.id;
+  } else if (m === 'bank_transfer' || m.includes('bank')) {
+    const match = findBy((text, type) => type.includes('bank') || text.includes('bank'));
+    if (match) return match.id;
+  } else if (m.includes('card')) {
+    const match = findBy((text, type) => type.includes('card') || text.includes('card') || text.includes('pos'));
+    if (match) return match.id;
+  }
+
+  return accounts[0].id || '';
 }
 
 // Tooth definition structure for Odontogram
@@ -82,15 +126,41 @@ const CONDITION_STYLES: Record<DentalChartEntry['condition_status'], { label: st
 
 const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
 
-export default function PatientDetailsPage({ patientId, initialPatient }: Props) {
-  const { currentStore, formatCurrency, user } = useApp();
+export default function PatientDetailsPage({ patientId, initialPatient, initialPaymentAccounts }: Props) {
+  const { currentStore, formatCurrency, user, refreshData } = useApp();
   const navigate = (url: string) => router.visit(url);
 
   const isDentalClinic = currentStore?.business_type === 'dental_clinic';
 
   const [patient, setPatient] = useState<Patient | null>(initialPatient || null);
   const [loading, setLoading] = useState(!initialPatient);
-  const [activeTab, setActiveTab] = useState<'invoices' | 'charting' | 'appointments' | 'history'>('invoices');
+  const [activeTab, setActiveTab] = useState<'invoices' | 'charting' | 'appointments' | 'history' | 'prescriptions'>('invoices');
+  const [patientPrescriptions, setPatientPrescriptions] = useState<any[]>([]);
+  const [rxItems, setRxItems] = useState<any[]>([]);
+  const [catalogMedicines, setCatalogMedicines] = useState<any[]>([]);
+  const [showRxModal, setShowRxModal] = useState(false);
+  const [doctorRxName, setDoctorRxName] = useState('');
+  const [rxDiagnosis, setRxDiagnosis] = useState('');
+  const [savingRx, setSavingRx] = useState(false);
+  const [newRxItems, setNewRxItems] = useState<Array<{
+    medicine_name: string;
+    dosage: string;
+    frequency: string;
+    duration: string;
+    quantity: number;
+    unit_name: string;
+    instructions: string;
+  }>>([
+    {
+      medicine_name: '',
+      dosage: '1 Tablet',
+      frequency: 'TDS (3x daily)',
+      duration: '5 days',
+      quantity: 15,
+      unit_name: 'Tablet',
+      instructions: 'Take after meals',
+    }
+  ]);
 
   // Modal states
   const [showEditModal, setShowEditModal] = useState(false);
@@ -99,7 +169,7 @@ export default function PatientDetailsPage({ patientId, initialPatient }: Props)
   const [collectAmount, setCollectAmount] = useState('');
   const [collectMethod, setCollectMethod] = useState('cash');
   const [collectAccountId, setCollectAccountId] = useState('');
-  const [paymentAccounts, setPaymentAccounts] = useState<any[]>([]);
+  const [paymentAccounts, setPaymentAccounts] = useState<any[]>(initialPaymentAccounts || []);
 
   // Odontogram state
   const [chartEntries, setChartEntries] = useState<Record<number, DentalChartEntry>>({});
@@ -184,18 +254,86 @@ export default function PatientDetailsPage({ patientId, initialPatient }: Props)
     loadPatient();
   }, [loadPatient]);
 
-  // Load payment accounts for balance collection
+  // Load active payment accounts for balance collection (online + IndexedDB offline fallback)
   useEffect(() => {
-    if (!currentStore?.id) return;
+    const targetStoreId = currentStore?.id || patient?.store_id;
+    if (!targetStoreId) return;
+
+    if (initialPaymentAccounts && initialPaymentAccounts.length > 0) {
+      cacheRecords('payment_accounts', initialPaymentAccounts).catch(() => {});
+    }
+
+    let cancelled = false;
     (async () => {
-      const { data } = await apiClient
-        .from('payment_accounts')
-        .select('*')
-        .eq('store_id', currentStore.id)
-        .eq('is_active', true);
-      if (data) setPaymentAccounts(data);
+      try {
+        const { data, error } = await apiClient
+          .from('payment_accounts')
+          .select('*')
+          .eq('store_id', targetStoreId)
+          .eq('is_active', true)
+          .order('account_name', { ascending: true });
+
+        if (!cancelled && !error && Array.isArray(data) && (data.length > 0 || (typeof navigator !== 'undefined' && navigator.onLine))) {
+          setPaymentAccounts(data);
+          if (data.length > 0) {
+            cacheRecords('payment_accounts', data).catch(() => {});
+          }
+          return;
+        }
+      } catch {
+        // Fallback to IndexedDB cache below
+      }
+
+      try {
+        const cached = await getCachedRecords('payment_accounts', targetStoreId);
+        const activeCached = (cached || [])
+          .filter((a: any) => a.is_active !== false && a.is_active !== 0)
+          .sort((a: any, b: any) => String(a.account_name || '').localeCompare(String(b.account_name || '')));
+        if (!cancelled && activeCached.length > 0) {
+          setPaymentAccounts(activeCached);
+        }
+      } catch {
+        // Ignore IndexedDB errors
+      }
     })();
-  }, [currentStore?.id]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentStore?.id, patient?.store_id, initialPaymentAccounts]);
+
+  // Keep Collect Remaining Balance modal pre-selected with an active ledger account
+  useEffect(() => {
+    if (!showCollectModal || paymentAccounts.length === 0) return;
+    setCollectAccountId(prev => {
+      if (prev && paymentAccounts.some(a => a.id === prev)) return prev;
+      if (showCollectModal.payment_account_id && paymentAccounts.some(a => a.id === showCollectModal.payment_account_id)) {
+        return showCollectModal.payment_account_id;
+      }
+      return getMatchingAccountId(collectMethod, paymentAccounts);
+    });
+  }, [showCollectModal, paymentAccounts, collectMethod]);
+
+  // Load prescriptions for this patient
+  const loadPrescriptions = useCallback(async () => {
+    if (!patientId || !currentStore?.id) return;
+    try {
+      const [rxRes, itemRes, medRes] = await Promise.all([
+        apiClient.from('prescriptions').select('*').eq('patient_id', patientId).order('created_at', { ascending: false }),
+        apiClient.from('prescription_items').select('*'),
+        apiClient.from('pharmacy_medicines').select('*').eq('store_id', currentStore.id).eq('is_active', true),
+      ]);
+      if (rxRes.data) setPatientPrescriptions(rxRes.data);
+      if (itemRes.data) setRxItems(itemRes.data);
+      if (medRes.data) setCatalogMedicines(medRes.data);
+    } catch (e) {
+      console.warn('Failed to load patient prescriptions:', e);
+    }
+  }, [patientId, currentStore?.id]);
+
+  useEffect(() => {
+    loadPrescriptions();
+  }, [loadPrescriptions]);
 
   // Sync Odontogram chart entries from patient record
   useEffect(() => {
@@ -403,7 +541,8 @@ export default function PatientDetailsPage({ patientId, initialPatient }: Props)
   // Collect balance handler
   const handleCollectBalance = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!showCollectModal || !currentStore?.id) return;
+    const targetStoreId = currentStore?.id || patient?.store_id;
+    if (!showCollectModal || !targetStoreId) return;
 
     const addPaid = parseFloat(collectAmount) || 0;
     if (addPaid <= 0) {
@@ -418,34 +557,44 @@ export default function PatientDetailsPage({ patientId, initialPatient }: Props)
     const newPaid = Number(showCollectModal.paid_amount || 0) + addPaid;
     const newBalance = Math.max(0, Number(showCollectModal.balance_amount || 0) - addPaid);
     const newStatus = newBalance === 0 ? 'paid' : 'partial';
+    const selectedAccountId =
+      collectAccountId ||
+      showCollectModal.payment_account_id ||
+      getMatchingAccountId(collectMethod, paymentAccounts) ||
+      null;
 
     try {
-      await apiClient
+      const { error: updateErr } = await apiClient
         .from('treatments')
         .update({
           paid_amount: newPaid,
           balance_amount: newBalance,
           payment_status: newStatus,
-          payment_account_id: collectAccountId || showCollectModal.payment_account_id,
+          payment_account_id: selectedAccountId,
         } as any)
         .eq('id', showCollectModal.id);
 
-      // Record in payments table
-      await apiClient.from('payments').insert({
-        store_id: currentStore.id,
+      if (updateErr) throw updateErr;
+
+      // Record in payments table for Payment Account ledger sync
+      const { error: payErr } = await apiClient.from('payments').insert({
+        store_id: targetStoreId,
         amount: addPaid,
         method: collectMethod.toLowerCase(),
-        payment_account_id: collectAccountId || showCollectModal.payment_account_id || null,
+        payment_account_id: selectedAccountId,
         payment_type: 'dental_invoice',
         direction: 'in',
         reference: showCollectModal.invoice_no,
         created_by: user?.id,
       } as any);
 
+      if (payErr) throw payErr;
+
       toast.success(`Payment of ${formatCurrency(addPaid)} recorded successfully`);
       setShowCollectModal(null);
       setCollectAmount('');
-      loadPatient();
+      await loadPatient();
+      refreshData?.().catch(() => {});
     } catch (err) {
       toast.error('Failed to record payment');
     }
@@ -864,9 +1013,18 @@ export default function PatientDetailsPage({ patientId, initialPatient }: Props)
                                 {inv.balance_amount > 0 && (
                                   <button
                                     onClick={() => {
+                                      const validExisting =
+                                        inv.payment_account_id &&
+                                        paymentAccounts.some(a => a.id === inv.payment_account_id)
+                                          ? inv.payment_account_id
+                                          : '';
+                                      const initialMethod = 'cash';
                                       setShowCollectModal(inv);
                                       setCollectAmount(String(inv.balance_amount));
-                                      setCollectAccountId(inv.payment_account_id || '');
+                                      setCollectMethod(initialMethod);
+                                      setCollectAccountId(
+                                        validExisting || getMatchingAccountId(initialMethod, paymentAccounts)
+                                      );
                                     }}
                                     className="px-2.5 py-1 rounded bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 font-bold text-xs"
                                     title="Collect Due Balance"
@@ -1511,7 +1669,12 @@ export default function PatientDetailsPage({ patientId, initialPatient }: Props)
                   <label className="font-bold text-muted-foreground uppercase tracking-wider block mb-1">Payment Method</label>
                   <select
                     value={collectMethod}
-                    onChange={e => setCollectMethod(e.target.value)}
+                    onChange={e => {
+                      const method = e.target.value;
+                      setCollectMethod(method);
+                      const matched = getMatchingAccountId(method, paymentAccounts);
+                      if (matched) setCollectAccountId(matched);
+                    }}
                     className="w-full px-3 h-9 rounded-lg border border-input bg-background text-foreground"
                   >
                     <option value="cash">Cash</option>
@@ -1526,12 +1689,21 @@ export default function PatientDetailsPage({ patientId, initialPatient }: Props)
                   <select
                     value={collectAccountId}
                     onChange={e => setCollectAccountId(e.target.value)}
+                    required={paymentAccounts.length > 0}
                     className="w-full px-3 h-9 rounded-lg border border-input bg-background text-foreground"
                   >
-                    <option value="">Default Account</option>
-                    {paymentAccounts.map(acc => (
-                      <option key={acc.id} value={acc.id}>{acc.name}</option>
-                    ))}
+                    {paymentAccounts.length === 0 ? (
+                      <option value="">No active payment accounts</option>
+                    ) : (
+                      <>
+                        <option value="">Select Ledger Account</option>
+                        {paymentAccounts.map(acc => (
+                          <option key={acc.id} value={acc.id}>
+                            {formatPaymentAccountLabel(acc)}
+                          </option>
+                        ))}
+                      </>
+                    )}
                   </select>
                 </div>
               </div>

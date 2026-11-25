@@ -6,14 +6,16 @@ import PageHeader from '@/components/PageHeader';
 import { toast } from 'sonner';
 import { Store, MapPin, Phone, Globe, DollarSign, Ban, ShieldCheck, ArrowLeft, CheckCircle2 } from 'lucide-react';
 import { getExchangeRates } from '@/lib/currency';
+import { useBusinessModels } from '@/hooks/useBusinessModels';
 
 export default function CreateStorePage() {
+  const { businessModels, getModel } = useBusinessModels();
   const [storeName, setStoreName] = useState('');
   const [location, setLocation] = useState('');
   const [phone, setPhone] = useState('');
   const [country, setCountry] = useState('');
   const [currency, setCurrency] = useState('KES');
-  const [businessType, setBusinessType] = useState<'standard_retail' | 'grocery_bulk' | 'dental_clinic'>('standard_retail');
+  const [businessType, setBusinessType] = useState<string>('standard_retail');
   const [currencies, setCurrencies] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [blocked, setBlocked] = useState<string | null>(null);
@@ -56,20 +58,25 @@ export default function CreateStorePage() {
     setLoading(true);
     try {
       const selectedCurrency = currencies.find(c => c.currency_code === currency);
+      const selectedModel = getModel(businessType);
+      const isPharmacyModel = businessType === 'pharmacy' || Boolean(selectedModel?.has_pharmacy_module);
+      const isDentalModel = businessType === 'dental_clinic' || businessType === 'dental';
       const store = {
         owner_user_id: user.id,
         store_name: storeName,
-        store_code: String(Math.floor(10000 + Math.random() * 90000)),
         location,
         phone,
         currency: selectedCurrency?.currency_symbol || currency,
         country,
         business_type: businessType,
+        has_pharmacy_module: isPharmacyModel,
       };
       const newStore = await addStore(store as any);
       if (newStore) {
-        toast.success(businessType === 'dental_clinic' ? 'Dental Clinic created successfully!' : 'Store created successfully!');
-        navigate('/dashboard');
+        toast.success(`${selectedModel?.name || 'Store'} created successfully!`);
+        const targetRoute = selectedModel?.default_landing_route
+          || (isPharmacyModel ? '/pharmacy/dashboard' : isDentalModel ? '/dental/dashboard' : '/dashboard');
+        navigate(targetRoute);
       } else {
         toast.error('Failed to create store. Please try again.');
       }
@@ -176,21 +183,19 @@ export default function CreateStorePage() {
                       <label className="text-[11px] font-bold text-muted-foreground capitalize tracking-widest">Business Type / Module <span className="text-destructive">*</span></label>
                       <select
                         value={businessType}
-                        onChange={e => setBusinessType(e.target.value as 'standard_retail' | 'grocery_bulk' | 'dental_clinic')}
+                        onChange={e => setBusinessType(e.target.value)}
                         className="w-full px-5 h-14 rounded-2xl border-2 border-border bg-background text-base font-bold text-foreground focus:outline-none focus:ring-0 focus:border-primary transition-all shadow-sm"
                         required
                         disabled={loading}
                       >
-                        <option value="standard_retail">Standard Retail (General POS & Inventory)</option>
-                        <option value="grocery_bulk">Grocery / Bulk Retail (Decimal & Wholesale/Retail Units)</option>
-                        <option value="dental_clinic">Dental Clinic (Patients, Appointments, Dental Charting & Billing)</option>
+                        {businessModels.map((model) => (
+                          <option key={model.slug} value={model.slug}>
+                            {model.name}{model.description ? ` (${model.description})` : ''}
+                          </option>
+                        ))}
                       </select>
                       <p className="text-xs font-medium text-muted-foreground mt-1 pl-2">
-                        {businessType === 'dental_clinic'
-                          ? 'Configures this instance as a standalone Dental Clinic with Patient Management, Appointments, Odontogram Charting, and Treatment Billing.'
-                          : businessType === 'grocery_bulk'
-                            ? 'Configures this store for Grocery / Bulk Retail with fractional quantities and wholesale-to-retail unit conversion.'
-                            : 'Configures this store for Standard Retail POS with integer item quantities.'}
+                        {getModel(businessType)?.description || 'Configures this store with the selected business module.'}
                       </p>
                     </div>
                   </div>

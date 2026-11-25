@@ -38,7 +38,7 @@ export default function LoginPage() {
             <p className="text-sm text-muted-foreground mt-2">Sign in to your point of sale system.</p>
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-5">
+          <form onSubmit={handleSubmit} autoComplete="off" className="space-y-5">
             {errors.email && (
               <div className="bg-destructive/10 border border-destructive/20 text-destructive text-sm p-3 rounded-md">
                 {errors.email}
@@ -46,9 +46,14 @@ export default function LoginPage() {
             )}
 
             <div className="space-y-2">
-              <label className="text-xs font-bold text-muted-foreground  capitalize tracking-wider">Email Address</label>
+              <label htmlFor="login-email" className="text-xs font-bold text-muted-foreground  capitalize tracking-wider">Email Address</label>
               <input
+                id="login-email"
+                name="email"
                 type="email"
+                autoComplete="email"
+                autoCapitalize="none"
+                spellCheck={false}
                 value={data.email}
                 onChange={e => setData('email', e.target.value)}
                 className="w-full px-4 h-11 rounded-md border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-all shadow-sm"
@@ -59,13 +64,16 @@ export default function LoginPage() {
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-bold text-muted-foreground  capitalize tracking-wider">Password</label>
+                <label htmlFor="login-password" className="text-xs font-bold text-muted-foreground  capitalize tracking-wider">Password</label>
                 <Link href="/reset-password" className="text-xs text-primary hover:underline font-medium transition-colors">
                   Forgot password?
                 </Link>
               </div>
               <input
+                id="login-password"
+                name="password"
                 type="password"
+                autoComplete="current-password"
                 value={data.password}
                 onChange={e => setData('password', e.target.value)}
                 className="w-full px-4 h-11 rounded-md border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-all shadow-sm"

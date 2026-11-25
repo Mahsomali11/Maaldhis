@@ -4,16 +4,18 @@ import { useApp } from '@/context/AppContext';
 import PageHeader from '@/components/PageHeader';
 import StoreLogoUpload from '@/components/StoreLogoUpload';
 import { toast } from 'sonner';
-import { Save, Store, MapPin, Phone, Receipt, Info } from 'lucide-react';
+import { Save, Store, MapPin, Phone, Receipt, Info, Lock } from 'lucide-react';
+import { useBusinessModels } from '@/hooks/useBusinessModels';
 
 export default function StoreEditPage() {
   const { currentStore, updateStore, user } = useApp();
+  const { getModelMeta } = useBusinessModels();
   const navigate = (url, options) => router.visit(url, options);
   
   const userRole = user?.role || 'owner';
 
   useEffect(() => {
-    if (userRole !== 'owner' && userRole !== 'admin' && userRole !== 'clinic_admin') {
+    if (userRole !== 'owner' && userRole !== 'admin' && userRole !== 'clinic_admin' && userRole !== 'pharmacy_manager') {
       toast.error('Forbidden: You do not have permission to access Store Settings.');
       navigate('/dashboard');
     }
@@ -29,12 +31,12 @@ export default function StoreEditPage() {
   const [receiptTemplate, setReceiptTemplate] = useState(currentStore?.receipt_template || 'classic');
   const [primaryColor, setPrimaryColor] = useState(currentStore?.primary_color || '#2d7d46');
   const [secondaryColor, setSecondaryColor] = useState(currentStore?.secondary_color || '#1e5c32');
-  const [businessType, setBusinessType] = useState<'standard_retail' | 'grocery_bulk' | 'dental_clinic'>(
-    currentStore?.business_type === 'dental_clinic'
-      ? 'dental_clinic'
-      : currentStore?.business_type === 'grocery_bulk'
-        ? 'grocery_bulk'
-        : 'standard_retail'
+  const isDental = currentStore?.business_type === 'dental_clinic';
+  const isPharmacy = currentStore?.business_type === 'pharmacy' || (!isDental && (Boolean(currentStore?.has_pharmacy_module) || /pharmacy|dispensary/i.test(currentStore?.store_name || '')));
+  const [businessType, setBusinessType] = useState<string>(
+    isPharmacy
+      ? 'pharmacy'
+      : (currentStore?.business_type || 'standard_retail')
   );
   const [saving, setSaving] = useState(false);
 
@@ -57,7 +59,6 @@ export default function StoreEditPage() {
         receipt_template: receiptTemplate,
         primary_color: primaryColor,
         secondary_color: secondaryColor,
-        business_type: businessType,
       });
       toast.success('Store settings saved');
       window.history.back();
@@ -156,22 +157,20 @@ export default function StoreEditPage() {
                   </div>
 
                   <div className="space-y-2 pt-2 border-t border-border/60">
-                    <label className="text-xs font-bold text-muted-foreground capitalize tracking-wider">Business Type / Store Mode</label>
-                    <select
-                      value={businessType}
-                      onChange={e => setBusinessType(e.target.value as 'standard_retail' | 'grocery_bulk' | 'dental_clinic')}
-                      className="w-full px-4 h-11 rounded-md border border-input bg-background text-sm text-foreground font-medium focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-all shadow-sm"
-                    >
-                      <option value="standard_retail">Standard Retail (Default — Integer quantities, single-unit items)</option>
-                      <option value="grocery_bulk">Grocery / Bulk Retail (Decimal quantities & Wholesale/Retail unit conversion)</option>
-                      <option value="dental_clinic">Dental Clinic (Patients, Appointments, Dental Charting & Treatment Billing)</option>
-                    </select>
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-muted-foreground capitalize tracking-wider">Business Type / Store Mode</label>
+                      <span className="flex items-center gap-1 text-[10px] font-bold text-amber-500 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded-full">
+                        <Lock size={11} /> Immutable
+                      </span>
+                    </div>
+                    <div className="px-4 py-3 rounded-md border border-input bg-muted/40 text-sm font-bold text-foreground">
+                      {(() => {
+                        const meta = getModelMeta(businessType, currentStore?.has_pharmacy_module);
+                        return `${meta.name}${meta.description && meta.description !== meta.name ? ` (${meta.description})` : ''}`;
+                      })()}
+                    </div>
                     <p className="text-[11px] text-muted-foreground leading-relaxed">
-                      {businessType === 'dental_clinic'
-                        ? 'Dental Clinic Mode active: Displays dedicated Dental Clinic menus (Patients, Appointments, Dental Charting, Treatment Billing) and hides retail inventory/POS menus.'
-                        : businessType === 'grocery_bulk'
-                          ? 'Grocery / Bulk Mode active: Enables fractional quantities (e.g. 0.25, 0.5) and Wholesale vs Retail base-unit conversions in Inventory & POS.'
-                          : 'Standard Retail Mode active: Uses standard whole-unit integer quantities and hides bulk conversion fields.'}
+                      Store business type is locked permanently upon creation to preserve multi-tenant routing, database integrity, and operational schema.
                     </p>
                   </div>
                   

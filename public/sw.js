@@ -4,14 +4,17 @@
  * Strictly checks navigator.onLine to bypass all network timeouts immediately when offline.
  */
 
-const CACHE_VERSION = 'maaldhis-pwa-v6';
+const CACHE_VERSION = 'maaldhis-pwa-v8';
 const STATIC_CACHE = `maaldhis-static-${CACHE_VERSION}`;
 const HTML_SHELL_CACHE = `maaldhis-html-${CACHE_VERSION}`;
 const INERTIA_DATA_CACHE = `maaldhis-inertia-${CACHE_VERSION}`;
 const API_CACHE = `maaldhis-api-${CACHE_VERSION}`;
 
+const SW_AUTH_PATHS = new Set(['/login', '/signup', '/logout', '/admin/login', '/admin/logout', '/reset-password']);
+
 let lastKnownAuth = null;
 let lastKnownStores = [];
+let lastKnownActiveStoreId = null;
 let lastKnownBranding = { system_name: 'Maaldhis' };
 
 const PRECACHE_ASSETS = [
@@ -23,6 +26,7 @@ const PRECACHE_ASSETS = [
 const SW_ROUTE_PAGE_MAP = {
   '/': 'DashboardPage',
   '/dashboard': 'DashboardPage',
+  '/dental/dashboard': 'DashboardPage',
   '/pos': 'StartSalePage',
   '/start-sale': 'StartSalePage',
   '/sale': 'StartSalePage',
@@ -60,12 +64,22 @@ const SW_ROUTE_PAGE_MAP = {
   '/dental-catalog': 'dental/DentalCatalogPage',
   '/dental-doctors': 'dental/DoctorsPage',
   '/doctors': 'dental/DoctorsPage',
+  '/pharmacy': 'pharmacy/PharmacyDashboardPage',
+  '/pharmacy/dashboard': 'pharmacy/PharmacyDashboardPage',
+  '/pharmacy/pos': 'pharmacy/PharmacyPosPage',
+  '/pharmacy/dispense': 'pharmacy/PharmacyPosPage',
+  '/pharmacy/medicines': 'pharmacy/MedicinesPage',
+  '/pharmacy/catalog': 'pharmacy/MedicinesPage',
+  '/pharmacy/batches': 'pharmacy/BatchesPage',
+  '/pharmacy/prescriptions': 'pharmacy/PrescriptionsPage',
+  '/pharmacy/sales-report': 'SalesReportPage',
   '/license-blocked': 'LicenseBlockPage',
   '/login': 'LoginPage',
   '/signup': 'SignupPage',
   '/reset-password': 'ResetPasswordPage',
   '/admin/dashboard': 'admin/AdminDashboardPage',
   '/admin/stores': 'admin/AdminStoresPage',
+  '/admin/business-models': 'admin/AdminBusinessModelsPage',
   '/admin/licenses': 'admin/AdminLicensesPage',
   '/admin/subscriptions': 'admin/AdminSubscriptionsPage',
   '/admin/payments': 'admin/AdminPaymentsPage',
@@ -79,6 +93,25 @@ const SW_ROUTE_PAGE_MAP = {
 };
 
 function resolveRouteComponent(pathname) {
+  if (pathname === '/' || pathname === '/dashboard') {
+    let activeStore = null;
+    if (Array.isArray(lastKnownStores) && lastKnownStores.length > 0) {
+      if (lastKnownActiveStoreId) {
+        activeStore = lastKnownStores.find((s) => s.id === lastKnownActiveStoreId);
+      }
+      if (!activeStore) {
+        activeStore = lastKnownStores[0];
+      }
+    }
+    if (activeStore) {
+      const isDental = activeStore.business_type === 'dental_clinic' || activeStore.business_type === 'dental';
+      const isPharmacy = activeStore.business_type === 'pharmacy';
+      if (isPharmacy) {
+        return { component: 'pharmacy/PharmacyDashboardPage', props: {} };
+      }
+    }
+  }
+
   if (SW_ROUTE_PAGE_MAP[pathname]) {
     return { component: SW_ROUTE_PAGE_MAP[pathname], props: {} };
   }
@@ -99,8 +132,8 @@ function resolveRouteComponent(pathname) {
   return { component: 'DashboardPage', props: {} };
 }
 
-// Helper: Fast network fetch with aggressive timeout to prevent lagging on dead connections
-function fetchWithTimeout(request, timeoutMs = 2000) {
+// Helper: Network fetch with safe timeout to prevent hanging indefinitely
+function fetchWithTimeout(request, timeoutMs = 10000) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   return fetch(request, { signal: controller.signal }).finally(() => clearTimeout(timeoutId));
@@ -226,14 +259,32 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('message', (event) => {
   if (!event.data) return;
 
+  if (event.data.type === 'CLEAR_AUTH_STATE') {
+    lastKnownAuth = null;
+    lastKnownStores = [];
+    lastKnownActiveStoreId = null;
+    event.waitUntil(
+      Promise.allSettled([
+        caches.delete(INERTIA_DATA_CACHE),
+        caches.delete(API_CACHE),
+        caches.delete(HTML_SHELL_CACHE),
+      ])
+    );
+    return;
+  }
+
   if (event.data.type === 'SYNC_APP_STATE') {
-    if (event.data.auth) lastKnownAuth = event.data.auth;
-    if (event.data.stores) lastKnownStores = event.data.stores;
+    if ('auth' in event.data) lastKnownAuth = event.data.auth;
+    if ('stores' in event.data) lastKnownStores = event.data.stores || [];
+    if ('activeStoreId' in event.data) lastKnownActiveStoreId = event.data.activeStoreId;
     if (event.data.systemBranding) lastKnownBranding = event.data.systemBranding;
     return;
   }
 
   if (event.data.type === 'CACHE_HTML_SHELL' && typeof event.data.html === 'string') {
+    if (event.data.url && SW_AUTH_PATHS.has(event.data.url)) {
+      return;
+    }
     const html = event.data.html;
     const response = new Response(html, {
       headers: { 'Content-Type': 'text/html; charset=utf-8' },
@@ -248,67 +299,6 @@ self.addEventListener('message', (event) => {
     });
     return;
   }
-
-  if (event.data.type === 'PRECACHE_ROUTES') {
-    const routes = event.data.routes || [];
-
-    // Pre-cache HTML document shell for each route
-    caches.open(HTML_SHELL_CACHE).then((cache) => {
-      routes.forEach((route) => {
-        fetch(route, {
-          credentials: 'same-origin',
-          headers: { 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' },
-        })
-          .then(async (res) => {
-            if (res && res.status === 200) {
-              const isHtml = await isValidHtmlResponse(res);
-              if (isHtml) {
-                cache.put(route, res.clone());
-                try {
-                  const fullUrl = new URL(route, self.location.origin).href;
-                  cache.put(fullUrl, res.clone());
-                } catch (_) {}
-                cache.put('__app_shell__', res.clone());
-              }
-            }
-          })
-          .catch(() => {});
-      });
-    });
-
-    // Also pre-cache Inertia JSON for client-side visits
-    caches.open(INERTIA_DATA_CACHE).then((inertiaCache) => {
-      routes.forEach((route) => {
-        fetch(route, {
-          credentials: 'same-origin',
-          headers: {
-            'X-Inertia': 'true',
-            'Accept': 'text/html, application/xhtml+xml',
-          },
-        })
-          .then(async (res) => {
-            if (res && res.status === 200) {
-              const clone = res.clone();
-              inertiaCache.put(route, clone.clone());
-              try {
-                const fullUrl = new URL(route, self.location.origin).href;
-                inertiaCache.put(fullUrl, clone.clone());
-              } catch (_) {}
-
-              try {
-                const data = await res.json();
-                if (data && data.props) {
-                  if (data.props.auth?.user) lastKnownAuth = data.props.auth;
-                  if (data.props.initialStores?.length) lastKnownStores = data.props.initialStores;
-                  if (data.props.systemBranding) lastKnownBranding = data.props.systemBranding;
-                }
-              } catch (_) {}
-            }
-          })
-          .catch(() => {});
-      });
-    });
-  }
 });
 
 // 4. Fetch Event: Tailored instant routing strategies
@@ -322,6 +312,11 @@ self.addEventListener('fetch', (event) => {
   }
 
   const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+
+  // For Admin Portal routes (/admin/*) and Auth routes (/login, /logout, /signup, etc.), bypass service worker caching when online!
+  if ((url.pathname.startsWith('/admin') || SW_AUTH_PATHS.has(url.pathname)) && !isOffline) {
+    return;
+  }
 
   // =========================================================================
   // Strategy 1: Inertia AJAX Client-Side Visits (X-Inertia: true)
@@ -376,23 +371,25 @@ self.addEventListener('fetch', (event) => {
           });
         }
 
-        // Online: Network first with fast 2s timeout
+        // Online: Network first with safe 10s timeout
         try {
-          const networkResponse = await fetchWithTimeout(request, 2000);
-          if (networkResponse && networkResponse.status === 200) {
-            const clone = networkResponse.clone();
-            const cache = await caches.open(INERTIA_DATA_CACHE);
-            cache.put(url.pathname, clone.clone());
-            cache.put(request.url, clone.clone());
+          const networkResponse = await fetchWithTimeout(request, 10000);
+          if (networkResponse) {
+            if (networkResponse.status === 200) {
+              const clone = networkResponse.clone();
+              const cache = await caches.open(INERTIA_DATA_CACHE);
+              cache.put(url.pathname, clone.clone());
+              cache.put(request.url, clone.clone());
 
-            try {
-              const data = await clone.json();
-              if (data && data.props) {
-                if (data.props.auth?.user) lastKnownAuth = data.props.auth;
-                if (data.props.initialStores?.length) lastKnownStores = data.props.initialStores;
-                if (data.props.systemBranding) lastKnownBranding = data.props.systemBranding;
-              }
-            } catch (_) {}
+              try {
+                const data = await clone.json();
+                if (data && data.props) {
+                  if (data.props.auth?.user) lastKnownAuth = data.props.auth;
+                  if (data.props.initialStores?.length) lastKnownStores = data.props.initialStores;
+                  if (data.props.systemBranding) lastKnownBranding = data.props.systemBranding;
+                }
+              } catch (_) {}
+            }
             return networkResponse;
           }
         } catch (fetchErr) {
@@ -471,16 +468,18 @@ self.addEventListener('fetch', (event) => {
           return new Response(getOfflineHtml(), { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
         }
 
-        // Online: Network first with fast 2s timeout
+        // Online: Network first with safe 10s timeout
         try {
-          const networkResponse = await fetchWithTimeout(request, 2000);
-          if (networkResponse && networkResponse.status === 200) {
-            const isHtml = await isValidHtmlResponse(networkResponse);
-            if (isHtml) {
-              cache.put(request.url, networkResponse.clone());
-              cache.put(url.pathname, networkResponse.clone());
-              cache.put('__app_shell__', networkResponse.clone());
-              cache.put('/', networkResponse.clone());
+          const networkResponse = await fetchWithTimeout(request, 10000);
+          if (networkResponse) {
+            if (networkResponse.status === 200 && !SW_AUTH_PATHS.has(url.pathname)) {
+              const isHtml = await isValidHtmlResponse(networkResponse);
+              if (isHtml) {
+                cache.put(request.url, networkResponse.clone());
+                cache.put(url.pathname, networkResponse.clone());
+                cache.put('__app_shell__', networkResponse.clone());
+                cache.put('/', networkResponse.clone());
+              }
             }
             return networkResponse;
           }
@@ -579,11 +578,13 @@ self.addEventListener('fetch', (event) => {
           });
         }
 
-        // Online: Network first with fast 2.5s timeout
+        // Online: Network first with generous timeout so batched dashboards never falsely trip offline fallback
         try {
-          const res = await fetchWithTimeout(request, 2500);
-          if (res && res.status === 200) {
-            cache.put(request, res.clone());
+          const res = await fetchWithTimeout(request, 10000);
+          if (res) {
+            if (res.status === 200) {
+              cache.put(request, res.clone());
+            }
             return res;
           }
         } catch (_) {}
@@ -591,6 +592,7 @@ self.addEventListener('fetch', (event) => {
         const cached = await cache.match(request);
         if (cached) return cached;
         return new Response(JSON.stringify({ offline: true, data: null }), {
+          status: 503,
           headers: { 'Content-Type': 'application/json' },
         });
       })()

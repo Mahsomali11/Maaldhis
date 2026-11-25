@@ -23,9 +23,13 @@ class PreventDuplicateSubmissions
             return $next($request);
         }
 
-        // Exclude authentication login/logout requests from strict idempotency
+        // Exclude authentication and read-only RPC queries from strict idempotency
         $path = $request->path();
-        if (str_contains($path, 'login') || str_contains($path, 'logout')) {
+        if (str_contains($path, 'login') || 
+            str_contains($path, 'logout') || 
+            str_contains($path, 'rpc/get_') || 
+            str_contains($path, 'rpc/check_') ||
+            str_contains($path, 'rpc/inherit_')) {
             return $next($request);
         }
 

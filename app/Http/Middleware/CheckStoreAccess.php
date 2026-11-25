@@ -85,7 +85,7 @@ class CheckStoreAccess
             
             // Check basic role restrictions for the entire store
             if (in_array($request->route('table'), ['stores', 'staff_accounts']) && $request->method() !== 'GET') {
-                if ($staffRole !== 'admin') {
+                if (!in_array(strtolower((string) $staffRole), ['admin', 'clinic_admin', 'pharmacy_manager'], true)) {
                     return response()->json(['error' => 'Forbidden: You do not have permission to modify store settings or staff.'], 403);
                 }
             }

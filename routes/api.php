@@ -15,6 +15,8 @@ use App\Http\Middleware\AdminMiddleware;
 // Normal user API login (token-based, for mobile/external clients)
 Route::post('/login', [AuthController::class, 'login']);
 Route::post('/signup', [AuthController::class, 'signup']);
+Route::post('/auth/v1/signup/send-otp', [AuthController::class, 'sendRegistrationOtp']);
+Route::post('/auth/v1/signup/verify-otp', [AuthController::class, 'verifyRegistrationOtp']);
 Route::post('/auth/v1/signup-with-store', [AuthController::class, 'signupWithStore']);
 Route::post('/auth/v1/logout', [AuthController::class, 'logout'])->middleware('auth:sanctum');
 
@@ -22,6 +24,16 @@ Route::post('/auth/v1/logout', [AuthController::class, 'logout'])->middleware('a
 Route::get('/system-branding', function () {
     return response()->json(\App\Support\PerformanceCache::getSystemBranding());
 });
+
+// Public endpoint to retrieve active business models for registration & onboarding
+Route::get('/business-models', [\App\Http\Controllers\Admin\AdminBusinessModelController::class, 'publicIndex']);
+
+// Universal Biometric Device Push / Webhook Ingestion & ZKTeco ADMS Polling Endpoints
+Route::post('/biometric/v1/push', [\App\Http\Controllers\HrmAttendanceController::class, 'ingestBiometricWebhook']);
+Route::post('/hrm/biometric/push', [\App\Http\Controllers\HrmAttendanceController::class, 'ingestBiometricWebhook']);
+Route::post('/iclock/cdata', [\App\Http\Controllers\HrmAttendanceController::class, 'ingestBiometricWebhook']);
+Route::get('/iclock/getrequest', [\App\Http\Controllers\HrmAttendanceController::class, 'zktecoGetRequest']);
+Route::post('/iclock/devicecmd', [\App\Http\Controllers\HrmAttendanceController::class, 'zktecoDeviceCmd']);
 
 // ============================================================
 // AUTHENTICATED USER API ROUTES
@@ -122,6 +134,18 @@ Route::middleware(['auth:sanctum'])->group(function () {
             $hasAppointments = \Illuminate\Support\Facades\Schema::hasTable('appointments');
             $hasDentalCharts = \Illuminate\Support\Facades\Schema::hasTable('dental_charts');
             $hasDoctors = \Illuminate\Support\Facades\Schema::hasTable('doctors');
+            $hasPharmacyMedicines = \Illuminate\Support\Facades\Schema::hasTable('pharmacy_medicines');
+            $hasPharmacyUnits = \Illuminate\Support\Facades\Schema::hasTable('pharmacy_units');
+            $hasPharmacyBatches = \Illuminate\Support\Facades\Schema::hasTable('pharmacy_batches');
+            $hasPrescriptions = \Illuminate\Support\Facades\Schema::hasTable('prescriptions');
+            $hasPrescriptionItems = \Illuminate\Support\Facades\Schema::hasTable('prescription_items');
+            $hasPharmacySales = \Illuminate\Support\Facades\Schema::hasTable('pharmacy_sales');
+            $hasPharmacySaleItems = \Illuminate\Support\Facades\Schema::hasTable('pharmacy_sale_items');
+
+            $recentPrescriptions = $hasPrescriptions ? \App\Models\Prescription::where('store_id', $storeId)->orderBy('created_at', 'desc')->take(300)->get() : collect();
+            $recentPrescriptionIds = $recentPrescriptions->pluck('id');
+            $recentPharmSales = $hasPharmacySales ? \App\Models\PharmacySale::where('store_id', $storeId)->orderBy('created_at', 'desc')->take(300)->get() : collect();
+            $recentPharmSaleIds = $recentPharmSales->pluck('id');
 
             return response()->json([
                 'items' => \App\Models\Item::with(['subCategory:id,store_id,name,parent_id'])->where('store_id', $storeId)->get(),
@@ -150,6 +174,13 @@ Route::middleware(['auth:sanctum'])->group(function () {
                 'appointments' => $hasAppointments ? \App\Models\Appointment::where('store_id', $storeId)->orderBy('appointment_date', 'asc')->get() : [],
                 'dentalCharts' => $hasDentalCharts ? \App\Models\DentalChart::where('store_id', $storeId)->get() : [],
                 'doctors' => $hasDoctors ? \App\Models\Doctor::where('store_id', $storeId)->get() : [],
+                'pharmacyMedicines' => $hasPharmacyMedicines ? \App\Models\PharmacyMedicine::where('store_id', $storeId)->get() : [],
+                'pharmacyUnits' => $hasPharmacyUnits ? \App\Models\PharmacyUnit::where('store_id', $storeId)->get() : [],
+                'pharmacyBatches' => $hasPharmacyBatches ? \App\Models\PharmacyBatch::where('store_id', $storeId)->orderBy('expiry_date', 'asc')->get() : [],
+                'prescriptions' => $recentPrescriptions,
+                'prescriptionItems' => $hasPrescriptionItems && $recentPrescriptionIds->isNotEmpty() ? \App\Models\PrescriptionItem::whereIn('prescription_id', $recentPrescriptionIds)->get() : [],
+                'pharmacySales' => $recentPharmSales,
+                'pharmacySaleItems' => $hasPharmacySaleItems && $recentPharmSaleIds->isNotEmpty() ? \App\Models\PharmacySaleItem::whereIn('pharmacy_sale_id', $recentPharmSaleIds)->get() : [],
                 'licenseStatus' => $licenseStatusObj,
                 'storeFeatures' => $licenseCtx['features'] ?? [],
             ]);
@@ -173,10 +204,84 @@ Route::middleware(['auth:sanctum'])->group(function () {
         Route::get('/dental/patients/{id}', [\App\Http\Controllers\PatientController::class, 'show']);
         Route::put('/dental/patients/{id}', [\App\Http\Controllers\PatientController::class, 'update']);
 
+        Route::post('/pharmacy/dispense', [\App\Http\Controllers\PharmacyPosController::class, 'store']);
+        Route::get('/pharmacy/sales-report', [\App\Http\Controllers\PharmacyPosController::class, 'salesReport']);
+        Route::get('/pharmacy/doctors', [\App\Http\Controllers\DoctorController::class, 'index']);
+        Route::post('/pharmacy/doctors', [\App\Http\Controllers\DoctorController::class, 'store']);
+        Route::put('/pharmacy/doctors/{id}', [\App\Http\Controllers\DoctorController::class, 'update']);
+        Route::delete('/pharmacy/doctors/{id}', [\App\Http\Controllers\DoctorController::class, 'destroy']);
+
+        // Enterprise Double-Entry Accounting Engine (direct MySQL aggregations — no 500-row limit)
+        Route::prefix('accounting')->middleware(['role:admin,accountant'])->group(function () {
+            Route::get('/coa', [\App\Http\Controllers\AccountingController::class, 'indexCoa']);
+            Route::post('/coa', [\App\Http\Controllers\AccountingController::class, 'storeCoa']);
+            Route::patch('/coa/{id}', [\App\Http\Controllers\AccountingController::class, 'updateCoa']);
+            Route::delete('/coa/{id}', [\App\Http\Controllers\AccountingController::class, 'destroyCoa']);
+
+            Route::get('/journals', [\App\Http\Controllers\AccountingController::class, 'indexJournals']);
+            Route::post('/journals', [\App\Http\Controllers\AccountingController::class, 'storeManualJournal']);
+            Route::post('/journals/{id}/reverse', [\App\Http\Controllers\AccountingController::class, 'reverseJournal']);
+
+            Route::get('/ledger', [\App\Http\Controllers\AccountingController::class, 'generalLedger']);
+            Route::get('/trial-balance', [\App\Http\Controllers\AccountingController::class, 'trialBalance']);
+            Route::get('/profit-loss', [\App\Http\Controllers\AccountingController::class, 'profitAndLoss']);
+            Route::get('/balance-sheet', [\App\Http\Controllers\AccountingController::class, 'balanceSheet']);
+            Route::get('/inventory-reconciliation', [\App\Http\Controllers\AccountingController::class, 'inventoryReconciliation']);
+            Route::post('/reconcile-inventory', [\App\Http\Controllers\AccountingController::class, 'reconcileInventory']);
+        });
+
+        // Full HRM, Universal Biometric Connector & Smart Attendance Module
+        Route::prefix('hrm')->group(function () {
+            Route::get('/overview', [\App\Http\Controllers\HrmAttendanceController::class, 'overview']);
+            Route::get('/reports/all', [\App\Http\Controllers\HrmAttendanceController::class, 'allReport']);
+            Route::get('/reports/personal', [\App\Http\Controllers\HrmAttendanceController::class, 'personalReport']);
+
+            Route::get('/departments', [\App\Http\Controllers\HrmAttendanceController::class, 'indexDepartments']);
+            Route::post('/departments', [\App\Http\Controllers\HrmAttendanceController::class, 'storeDepartment']);
+            Route::match(['put', 'patch'], '/departments/{id}', [\App\Http\Controllers\HrmAttendanceController::class, 'updateDepartment']);
+            Route::delete('/departments/{id}', [\App\Http\Controllers\HrmAttendanceController::class, 'destroyDepartment']);
+
+            Route::get('/employees/{id}', [\App\Http\Controllers\HrmAttendanceController::class, 'employeeShow']);
+            Route::post('/employees', [\App\Http\Controllers\HrmAttendanceController::class, 'storeEmployee']);
+            Route::post('/employees/{id}/push-biometric', [\App\Http\Controllers\HrmAttendanceController::class, 'pushEmployeeToBiometric']);
+            Route::match(['put', 'patch'], '/employees/{id}', [\App\Http\Controllers\HrmAttendanceController::class, 'updateEmployee']);
+            Route::delete('/employees/{id}', [\App\Http\Controllers\HrmAttendanceController::class, 'destroyEmployee']);
+
+            Route::post('/shifts', [\App\Http\Controllers\HrmAttendanceController::class, 'storeShift']);
+            Route::match(['put', 'patch'], '/shifts/{id}', [\App\Http\Controllers\HrmAttendanceController::class, 'updateShift']);
+            Route::delete('/shifts/{id}', [\App\Http\Controllers\HrmAttendanceController::class, 'destroyShift']);
+
+            Route::post('/devices', [\App\Http\Controllers\HrmAttendanceController::class, 'storeDevice']);
+            Route::post('/devices/{id}/push-employees', [\App\Http\Controllers\HrmAttendanceController::class, 'pushDeviceEmployees']);
+            Route::get('/devices/{id}/export-users', [\App\Http\Controllers\HrmAttendanceController::class, 'exportDeviceUsers']);
+            Route::match(['put', 'patch'], '/devices/{id}', [\App\Http\Controllers\HrmAttendanceController::class, 'updateDevice']);
+            Route::delete('/devices/{id}', [\App\Http\Controllers\HrmAttendanceController::class, 'destroyDevice']);
+
+            Route::post('/attendance/manual', [\App\Http\Controllers\HrmAttendanceController::class, 'recordManualOrImportAttendance']);
+            Route::post('/attendance/batch-import', [\App\Http\Controllers\HrmAttendanceController::class, 'recordManualOrImportAttendance']);
+
+            Route::post('/leaves', [\App\Http\Controllers\HrmAttendanceController::class, 'storeLeaveRequest']);
+            Route::match(['put', 'patch'], '/leaves/{id}', [\App\Http\Controllers\HrmAttendanceController::class, 'updateLeaveStatus']);
+            Route::match(['put', 'patch'], '/leaves/{id}/status', [\App\Http\Controllers\HrmAttendanceController::class, 'updateLeaveStatus']);
+        });
+
         Route::get('/rest/v1/{table}', [DynamicApiController::class, 'index']);
         Route::post('/rest/v1/{table}', [DynamicApiController::class, 'store']);
         Route::patch('/rest/v1/{table}', [DynamicApiController::class, 'update']);
         Route::delete('/rest/v1/{table}', [DynamicApiController::class, 'destroy']);
+
+        // Super Admin API endpoints (License Audit/History/Extend/Plan & Business Models)
+        Route::prefix('admin')->middleware(['admin', 'role:super_admin'])->group(function () {
+            Route::get('/licenses/audit-summaries', [\App\Http\Controllers\Admin\AdminLicenseController::class, 'summaries']);
+            Route::get('/licenses/{id}/history', [\App\Http\Controllers\Admin\AdminLicenseController::class, 'history']);
+            Route::post('/licenses/{id}/extend', [\App\Http\Controllers\Admin\AdminLicenseController::class, 'extend']);
+            Route::post('/licenses/{id}/change-plan', [\App\Http\Controllers\Admin\AdminLicenseController::class, 'changePlan']);
+
+            Route::get('/business-models', [\App\Http\Controllers\Admin\AdminBusinessModelController::class, 'adminIndex']);
+            Route::post('/business-models', [\App\Http\Controllers\Admin\AdminBusinessModelController::class, 'store']);
+            Route::patch('/business-models/{id}', [\App\Http\Controllers\Admin\AdminBusinessModelController::class, 'update']);
+            Route::delete('/business-models/{id}', [\App\Http\Controllers\Admin\AdminBusinessModelController::class, 'destroy']);
+        });
         
         Route::post('/upload-image', function (Request $request) {
             $request->validate([

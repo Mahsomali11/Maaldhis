@@ -14,10 +14,43 @@ import {
 } from '@/components/ui/alert-dialog';
 import { toast } from 'sonner';
 import { SearchableSelect } from '@/components/ui/searchable-select';
+import { ItemNameTypeaheadInput } from '@/components/ItemNameTypeaheadInput';
 
 const BarcodeScanner = lazy(() => import('@/components/BarcodeScanner'));
 
 type StockFilter = 'all' | 'in_stock' | 'low_stock' | 'out_of_stock';
+
+function createItemCodeAllocator(storeItems: { item_code?: string }[]) {
+  const usedCodes = new Set<string>();
+  let nextNum = storeItems.length;
+  for (const it of storeItems) {
+    const c = (it.item_code || '').trim();
+    if (c) {
+      usedCodes.add(c);
+      const m = /^#(\d+)$/.exec(c);
+      if (m && Number(m[1]) > nextNum) nextNum = Number(m[1]);
+    }
+  }
+  nextNum += 1;
+
+  return {
+    usedCodes,
+    allocate(explicitCode?: string): string {
+      const candidate = (explicitCode || '').trim();
+      if (candidate && !usedCodes.has(candidate)) {
+        usedCodes.add(candidate);
+        return candidate;
+      }
+      let code = '';
+      do {
+        code = `#${String(nextNum).padStart(3, '0')}`;
+        nextNum++;
+      } while (usedCodes.has(code));
+      usedCodes.add(code);
+      return code;
+    },
+  };
+}
 
 function getStockStatus(item: { type: string; quantity: number; low_stock_threshold: number }) {
   if (item.type !== 'product') return 'service';
@@ -49,7 +82,7 @@ function StockBadge({ status }: { status: string }) {
 }
 
 export default function InventoryPage() {
-  const { items, categories, addItem, addItemsBulk, updateItem, deleteItem, currentStore, formatCurrency } = useApp();
+  const { items, categories, addItem, addItemsBulk, addCategory, updateItem, deleteItem, currentStore, formatCurrency } = useApp();
   const isGroceryMode = currentStore?.business_type === 'grocery_bulk';
   const [tab, setTab] = useState<'product' | 'service'>('product');
   const [search, setSearch] = useState('');
@@ -110,7 +143,7 @@ export default function InventoryPage() {
     return storeItems.filter(i => {
       if (q) {
         const matches =
-          i.name.toLowerCase().includes(q) ||
+          (i.name || '').toLowerCase().includes(q) ||
           (i.category || '').toLowerCase().includes(q) ||
           (i.barcode || '').includes(search.trim());
         if (!matches) return false;
@@ -164,26 +197,47 @@ export default function InventoryPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
+    if (!currentStore?.id) {
+      toast.error('No active store selected. Please select a store or reload the page first.');
+      return;
+    }
+    const trimmedName = form.name.trim();
+    if (!trimmedName) {
+      toast.error('Item name is required.');
+      return;
+    }
+    const parsedCostPrice = form.cost_price === '' ? 0 : Number(form.cost_price);
+    const parsedSellRaw = form.sell_price || form.retail_price || '0';
+    const parsedRetailPrice = Number(parsedSellRaw);
+    const parsedThreshold = form.low_stock_threshold === '' ? 5 : Number(form.low_stock_threshold);
+    if (!Number.isFinite(parsedCostPrice) || !Number.isFinite(parsedRetailPrice) || !Number.isFinite(parsedThreshold)) {
+      toast.error('Please enter valid numeric values for prices and stock thresholds.');
+      return;
+    }
     setIsSubmitting(true);
     try {
-      const parsedRetailPrice = Number(form.sell_price || form.retail_price || 0);
       const parsedWholesalePrice = isGroceryMode && form.wholesale_unit.trim() && form.wholesale_price !== ''
         ? Number(form.wholesale_price)
         : null;
       const parsedConversionFactor = isGroceryMode && form.wholesale_unit.trim() && Number(form.conversion_factor) > 0
         ? Number(form.conversion_factor)
         : 1;
+      const rawQty = Number(form.quantity || 0);
+      if (tab === 'product' && !Number.isFinite(rawQty)) {
+        toast.error('Please enter a valid quantity.');
+        return;
+      }
       const parsedQty = tab === 'product'
-        ? (isGroceryMode && form.allow_decimal_qty ? Number(parseFloat(form.quantity || '0').toFixed(3)) : Math.round(Number(form.quantity || 0)))
+        ? (isGroceryMode && form.allow_decimal_qty ? Number((parseFloat(form.quantity || '0') || 0).toFixed(3)) : Math.round(rawQty))
         : 0;
 
       if (editingItem) {
         await updateItem(editingItem, {
-          name: form.name,
+          name: trimmedName,
           category: form.category.trim(),
           sub_category_id: form.sub_category_id || null,
           barcode: form.barcode,
-          cost_price: Number(form.cost_price),
+          cost_price: parsedCostPrice,
           sell_price: parsedRetailPrice,
           retail_price: parsedRetailPrice,
           ...(isGroceryMode && tab === 'product' ? {
@@ -194,21 +248,23 @@ export default function InventoryPage() {
             wholesale_price: parsedWholesalePrice,
           } : {}),
           quantity: parsedQty,
-          low_stock_threshold: Number(form.low_stock_threshold),
+          low_stock_threshold: parsedThreshold,
           image_path: form.image_path,
         });
         toast.success('Item updated successfully');
         setEditingItem(null);
       } else {
+        const allocator = createItemCodeAllocator(items.filter(i => i.store_id === currentStore.id));
+
         await addItem({
-          store_id: currentStore?.id || '',
-          item_code: `#${String(items.length + 1).padStart(3, '0')}`,
-          name: form.name,
+          store_id: currentStore.id,
+          item_code: allocator.allocate(),
+          name: trimmedName,
           category: form.category.trim(),
           sub_category_id: form.sub_category_id || null,
           type: tab,
           barcode: form.barcode,
-          cost_price: Number(form.cost_price),
+          cost_price: parsedCostPrice,
           sell_price: parsedRetailPrice,
           retail_price: parsedRetailPrice,
           allow_decimal_qty: isGroceryMode && tab === 'product' ? Boolean(form.allow_decimal_qty) : false,
@@ -217,7 +273,7 @@ export default function InventoryPage() {
           conversion_factor: isGroceryMode && tab === 'product' ? parsedConversionFactor : 1,
           wholesale_price: isGroceryMode && tab === 'product' ? parsedWholesalePrice : null,
           quantity: parsedQty,
-          low_stock_threshold: Number(form.low_stock_threshold),
+          low_stock_threshold: parsedThreshold,
           is_active: true,
           image_path: form.image_path,
         });
@@ -260,58 +316,223 @@ export default function InventoryPage() {
   const handleUploadExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!currentStore?.id) {
+      toast.error('Please select a store before importing items');
+      e.target.value = '';
+      return;
+    }
 
+    const inputEl = e.target;
     const XLSX = await import('xlsx');
     const reader = new FileReader();
+
+    const getCellValue = (normalizedRow: Record<string, any>, aliases: string[]): any => {
+      for (const alias of aliases) {
+        if (normalizedRow[alias] !== undefined && normalizedRow[alias] !== null) {
+          return normalizedRow[alias];
+        }
+      }
+      return '';
+    };
+
     reader.onload = async (evt) => {
+      const toastId = toast.loading('Importing inventory...');
       try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: 'binary' });
-        const wsname = wb.SheetNames[0];
+        const buffer = evt.target?.result;
+        const wb = buffer instanceof ArrayBuffer
+          ? XLSX.read(new Uint8Array(buffer), { type: 'array' })
+          : XLSX.read(buffer, { type: 'binary' });
+        const wsname = wb.SheetNames.find(n => n.toLowerCase() === 'template') || wb.SheetNames[0];
         const ws = wb.Sheets[wsname];
-        const data = XLSX.utils.sheet_to_json(ws);
+        const data = XLSX.utils.sheet_to_json(ws) as Record<string, any>[];
 
         if (!data || data.length === 0) {
-          toast.error('No valid data found in file');
+          toast.error('No valid data found in file', { id: toastId });
+          inputEl.value = '';
           return;
         }
 
-        const newItems = data.map((row: any) => {
-          let subCategoryId = null;
-          if (row.SubCategory) {
-            const subCat = storeCategories.find(c => c.name.toLowerCase() === String(row.SubCategory).toLowerCase() && c.parent_id);
-            if (subCat) subCategoryId = subCat.id;
+        const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+        const parentCache = new Map<string, any>();
+        const subCache = new Map<string, any>();
+        for (const c of storeCategories) {
+          const key = (c.name || '').trim().toLowerCase();
+          if (!key) continue;
+          if (!c.parent_id) {
+            if (!parentCache.has(key)) parentCache.set(key, c);
+          } else {
+            const comp = `${c.parent_id}|${key}`;
+            if (!subCache.has(comp)) subCache.set(comp, c);
+          }
+        }
+
+        const storeItems = items.filter(i => i.store_id === currentStore.id);
+        const allocator = createItemCodeAllocator(storeItems);
+        const existingByBarcode = new Map<string, any>();
+        const existingByName = new Map<string, any>();
+        for (const existing of storeItems) {
+          const bKey = String(existing.barcode || '').trim().toLowerCase();
+          if (bKey && !existingByBarcode.has(bKey)) existingByBarcode.set(bKey, existing);
+          const tKey = existing.type === 'service' ? 'service' : 'product';
+          const nKey = `${tKey}|${String(existing.name || '').trim().toLowerCase()}`;
+          if (nKey !== `${tKey}|` && !existingByName.has(nKey)) existingByName.set(nKey, existing);
+        }
+
+        const offlineUpdates = new Map<string, Record<string, any>>();
+        const queuedNewByBarcode = new Map<string, any>();
+        const queuedNewByName = new Map<string, any>();
+
+        const newItems: any[] = [];
+        for (const row of data) {
+          const normalizedRow: Record<string, any> = {};
+          for (const [k, v] of Object.entries(row)) {
+            const normKey = k.toLowerCase().replace(/[\s_-]+/g, '');
+            normalizedRow[normKey] = v;
           }
 
-          return {
-            store_id: currentStore?.id || '',
-            type: (row.Type || 'product').toLowerCase(),
-            name: String(row.Name || ''),
-            category: String(row.Category || '').trim(),
-            sub_category_id: subCategoryId,
-            barcode: String(row.Barcode || ''),
-            cost_price: Number(row.CostPrice) || 0,
-            sell_price: Number(row.SellPrice) || 0,
-            quantity: Number(row.Quantity) || 0,
-            low_stock_threshold: Number(row.LowStockThreshold) || 5,
-            is_active: true
-          };
-        }).filter((item: any) => item.name);
+          const name = String(getCellValue(normalizedRow, ['name', 'productname', 'itemname']) || '').trim();
+          if (!name) continue;
 
-        if (newItems.length === 0) {
-          toast.error('No valid items found to import');
+          const rawType = String(getCellValue(normalizedRow, ['type']) || 'product').trim().toLowerCase();
+          const itemType = rawType === 'service' ? 'service' : 'product';
+          const categoryName = String(getCellValue(normalizedRow, ['category', 'categoryname']) || '').trim();
+          const subCategoryName = String(getCellValue(normalizedRow, ['subcategory', 'subcategoryname']) || '').trim();
+          const explicitCode = String(getCellValue(normalizedRow, ['itemcode', 'productcode', 'code', 'sku']) || '').trim();
+          const barcode = String(getCellValue(normalizedRow, ['barcode']) ?? '').trim();
+          const costPrice = Number(getCellValue(normalizedRow, ['costprice', 'cost']) || 0) || 0;
+          const sellPrice = Number(getCellValue(normalizedRow, ['sellprice', 'retailprice', 'price']) || 0) || 0;
+          const quantity = Math.max(0, Number(getCellValue(normalizedRow, ['quantity', 'qty', 'stock']) || 0) || 0);
+          const rawLowStock = getCellValue(normalizedRow, ['lowstockthreshold', 'lowstockalert', 'reorderlevel']);
+          const lowStockThreshold = rawLowStock !== '' && rawLowStock !== null && rawLowStock !== undefined && !isNaN(Number(rawLowStock))
+            ? Number(rawLowStock)
+            : 5;
+
+          if (isOffline) {
+            let parentCat: any = null;
+            if (categoryName) {
+              const pKey = categoryName.toLowerCase();
+              parentCat = parentCache.get(pKey);
+              if (!parentCat) {
+                parentCat = await addCategory({ store_id: currentStore.id, name: categoryName, description: '', parent_id: null });
+                if (parentCat) parentCache.set(pKey, parentCat);
+              }
+            } else if (subCategoryName) {
+              parentCat = parentCache.get('general');
+              if (!parentCat) {
+                parentCat = await addCategory({ store_id: currentStore.id, name: 'General', description: '', parent_id: null });
+                if (parentCat) parentCache.set('general', parentCat);
+              }
+            }
+
+            let subCat: any = null;
+            if (subCategoryName && parentCat?.id) {
+              const sKey = `${parentCat.id}|${subCategoryName.toLowerCase()}`;
+              subCat = subCache.get(sKey);
+              if (!subCat) {
+                subCat = await addCategory({ store_id: currentStore.id, name: subCategoryName, description: '', parent_id: parentCat.id });
+                if (subCat) subCache.set(sKey, subCat);
+              }
+            }
+
+            const bKey = barcode.toLowerCase();
+            const nKey = `${itemType}|${name.toLowerCase()}`;
+            const existingMatch = (bKey ? existingByBarcode.get(bKey) : null) || existingByName.get(nKey);
+            if (existingMatch) {
+              const prevPatch = offlineUpdates.get(existingMatch.id);
+              const baseQty = prevPatch ? Number(prevPatch.quantity) : Number(existingMatch.quantity || 0);
+              const nextPatch: Record<string, any> = {
+                ...(prevPatch || {}),
+                quantity: baseQty + quantity,
+              };
+              if (parentCat?.name) nextPatch.category = parentCat.name;
+              if (subCat?.id) {
+                nextPatch.sub_category_id = subCat.id;
+                nextPatch.sub_category = subCat;
+              }
+              const curBarcode = prevPatch?.barcode ?? existingMatch.barcode ?? '';
+              if (!curBarcode && barcode) {
+                nextPatch.barcode = barcode;
+                existingByBarcode.set(bKey, existingMatch);
+              }
+              offlineUpdates.set(existingMatch.id, nextPatch);
+              continue;
+            }
+
+            const batchMatch = (bKey ? queuedNewByBarcode.get(bKey) : null) || queuedNewByName.get(nKey);
+            if (batchMatch) {
+              batchMatch.quantity = Number(batchMatch.quantity || 0) + quantity;
+              if (parentCat?.name) batchMatch.category = parentCat.name;
+              if (subCat?.id) {
+                batchMatch.sub_category_id = subCat.id;
+                batchMatch.sub_category = subCat;
+              }
+              if (!batchMatch.barcode && barcode) {
+                batchMatch.barcode = barcode;
+                queuedNewByBarcode.set(bKey, batchMatch);
+              }
+              continue;
+            }
+
+            const itemCode = allocator.allocate(explicitCode);
+            const queuedItem = {
+              store_id: currentStore.id,
+              item_code: itemCode,
+              type: itemType,
+              name,
+              category: parentCat?.name || categoryName,
+              sub_category_id: subCat?.id || null,
+              sub_category: subCat || null,
+              barcode,
+              cost_price: costPrice,
+              sell_price: sellPrice,
+              retail_price: sellPrice,
+              quantity,
+              low_stock_threshold: lowStockThreshold,
+              is_active: true,
+            };
+            newItems.push(queuedItem);
+            if (bKey && !queuedNewByBarcode.has(bKey)) queuedNewByBarcode.set(bKey, queuedItem);
+            if (!queuedNewByName.has(nKey)) queuedNewByName.set(nKey, queuedItem);
+          } else {
+            newItems.push({
+              store_id: currentStore.id,
+              ...(explicitCode ? { item_code: explicitCode } : {}),
+              type: itemType,
+              name,
+              category: categoryName,
+              sub_category_name: subCategoryName,
+              barcode,
+              cost_price: costPrice,
+              sell_price: sellPrice,
+              retail_price: sellPrice,
+              quantity,
+              low_stock_threshold: lowStockThreshold,
+              is_active: true,
+            });
+          }
+        }
+
+        if (newItems.length === 0 && offlineUpdates.size === 0) {
+          toast.error('No valid items found to import', { id: toastId });
+          inputEl.value = '';
           return;
         }
 
-        await addItemsBulk(newItems);
-        toast.success(`Successfully imported ${newItems.length} items`);
+        for (const [id, patch] of offlineUpdates.entries()) {
+          await updateItem(id, patch);
+        }
+        if (newItems.length > 0) {
+          await addItemsBulk(newItems);
+        }
+        const totalProcessed = isOffline ? (newItems.length + offlineUpdates.size) : newItems.length;
+        toast.success(`Successfully imported ${totalProcessed} items`, { id: toastId });
       } catch (err: any) {
         console.error(err);
-        toast.error('Failed to import file: ' + err.message);
+        toast.error('Failed to import file: ' + (err?.message || 'Unknown error'), { id: toastId });
       }
-      e.target.value = '';
+      inputEl.value = '';
     };
-    reader.readAsBinaryString(file);
+    reader.readAsArrayBuffer(file);
   };
 
   const handleDownloadSample = async () => {
@@ -612,8 +833,16 @@ export default function InventoryPage() {
               <form onSubmit={handleSubmit} className="space-y-5">
                 <div>
                   <label className="block text-xs font-bold text-muted-foreground  capitalize tracking-wider mb-2">Item Name <span className="text-destructive">*</span></label>
-                  <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="e.g. Wireless Mouse"
-                    className="w-full px-4 py-2 h-11 rounded-xl border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-sm transition-all" required />
+                  <ItemNameTypeaheadInput
+                    value={form.name}
+                    onChange={val => setForm(f => ({ ...f, name: val }))}
+                    items={storeItems}
+                    categories={storeCategories}
+                    excludeItemId={editingItem}
+                    disabled={tab !== 'product' || Boolean(editingItem)}
+                    placeholder="e.g. Wireless Mouse"
+                    required
+                  />
                 </div>
 
                 <div>

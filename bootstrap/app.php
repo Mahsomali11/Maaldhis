@@ -12,6 +12,10 @@ $app = Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->encryptCookies(except: [
+            'active_store_id',
+        ]);
+
         $middleware->api(prepend: [
             \Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful::class,
         ]);
@@ -26,15 +30,33 @@ $app = Application::configure(basePath: dirname(__DIR__))
             \App\Http\Middleware\HandleInertiaRequests::class,
         ]);
 
-        $middleware->redirectUsersTo('/dashboard');
+        $middleware->redirectUsersTo(function (\Illuminate\Http\Request $request) {
+            if (\Illuminate\Support\Facades\Auth::check()) {
+                $user = \Illuminate\Support\Facades\Auth::user();
+                $ctx = \App\Support\PerformanceCache::getUserAccessContext((string) $user->id, $user->email ?? null);
+                if (!empty($ctx['is_admin'])) {
+                    return '/admin/dashboard';
+                }
 
-        $middleware->redirectGuestsTo('/login');
+                $activeStore = \App\Support\StoreAccessHelper::resolveActiveStore($request, $user, $ctx);
+                return \App\Support\StoreAccessHelper::getLandingRouteForStore($activeStore);
+            }
+            return '/dashboard';
+        });
+
+        $middleware->redirectGuestsTo(function (\Illuminate\Http\Request $request) {
+            if ($request->is('admin*')) {
+                return '/admin/login';
+            }
+            return '/login';
+        });
 
         // Named middleware aliases
         $middleware->alias([
             'admin' => \App\Http\Middleware\AdminMiddleware::class,
             'block_admin' => \App\Http\Middleware\BlockAdminMiddleware::class,
             'role' => \App\Http\Middleware\RoleMiddleware::class,
+            'store_guard' => \App\Http\Middleware\StoreRouteGuardMiddleware::class,
             'prevent_duplicates' => \App\Http\Middleware\PreventDuplicateSubmissions::class,
         ]);
     })

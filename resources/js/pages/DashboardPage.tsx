@@ -11,36 +11,61 @@ import { api as apiClient } from '@/api';
 import type { Patient, Appointment, DentalTreatment } from '@/types';
 import TrialExpiryBanner from '@/components/TrialExpiryBanner';
 import OnboardingCards from '@/components/OnboardingCards';
+import HrmExecutiveDashboard from '@/components/hrm/HrmExecutiveDashboard';
 import { toast } from 'sonner';
 
 export default function DashboardPage() {
   const navigate = (url, options) => router.visit(url, options);
+  const { url: currentUrl } = usePage();
   const { currentStore, items, sales, customers, payments, customerDebts, expenses, formatCurrency, user } = useApp();
   const userRole = user?.role || 'owner';
   const { hasFeature } = useFeatureAccess();
 
-  const isDentalClinic = currentStore?.business_type === 'dental_clinic';
+  const isHrmMode = currentStore?.business_type === 'hrm' || currentUrl.split('?')[0] === '/hrm-dashboard';
+  const isDentalClinic = !isHrmMode && (currentStore?.business_type === 'dental_clinic' || currentStore?.business_type === 'dental');
+  const isPharmacyMode = !isHrmMode && (currentStore?.business_type === 'pharmacy' || (!isDentalClinic && (Boolean(currentStore?.has_pharmacy_module) || /pharmacy|dispensary/i.test(currentStore?.store_name || ''))));
 
-  // Dental Clinic Dashboard State
+  // Dental Clinic Dashboard State (all hooks MUST remain unconditional above any early return)
   const [dentalPatients, setDentalPatients] = useState<Patient[]>([]);
   const [dentalAppointments, setDentalAppointments] = useState<Appointment[]>([]);
   const [dentalTreatments, setDentalTreatments] = useState<DentalTreatment[]>([]);
   const [dentalLoading, setDentalLoading] = useState(false);
 
   useEffect(() => {
-    if (!isDentalClinic || !currentStore?.id) return;
+    if (isPharmacyMode) {
+      router.visit('/pharmacy/dashboard', { replace: true });
+    }
+  }, [isPharmacyMode]);
+
+  useEffect(() => {
+    if (!isDentalClinic || !currentStore?.id || isPharmacyMode) {
+      setDentalPatients([]);
+      setDentalAppointments([]);
+      setDentalTreatments([]);
+      setDentalLoading(false);
+      return;
+    }
+
+    let cancelled = false;
     setDentalLoading(true);
     Promise.all([
       apiClient.from('patients').select('*').eq('store_id', currentStore.id),
       apiClient.from('appointments').select('*').eq('store_id', currentStore.id).order('appointment_date', { ascending: true }),
       apiClient.from('treatments').select('*').eq('store_id', currentStore.id).order('created_at', { ascending: false }),
     ]).then(([{ data: pts }, { data: appts }, { data: trs }]) => {
+      if (cancelled) return;
       if (pts) setDentalPatients(pts as Patient[]);
       if (appts) setDentalAppointments(appts as Appointment[]);
       if (trs) setDentalTreatments(trs as DentalTreatment[]);
       setDentalLoading(false);
+    }).catch(() => {
+      if (!cancelled) setDentalLoading(false);
     });
-  }, [isDentalClinic, currentStore?.id]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isDentalClinic, isPharmacyMode, currentStore?.id]);
 
   const dentalStats = useMemo(() => {
     const todayStr = new Date().toISOString().split('T')[0];
@@ -79,19 +104,26 @@ export default function DashboardPage() {
     openDebts,
     todayExpenses,
   } = useMemo(() => {
+    const safeSales = Array.isArray(sales) ? sales : [];
+    const safeItems = Array.isArray(items) ? items : [];
+    const safeCustomers = Array.isArray(customers) ? customers : [];
+    const safePayments = Array.isArray(payments) ? payments : [];
+    const safeDebts = Array.isArray(customerDebts) ? customerDebts : [];
+    const safeExpenses = Array.isArray(expenses) ? expenses : [];
+
     const customersById = new Map<string, string>();
-    for (const c of customers || []) {
+    for (const c of safeCustomers) {
       customersById.set(c.id, c.name);
     }
 
     const paymentMethodBySaleId = new Map<string, string>();
-    for (const p of payments || []) {
+    for (const p of safePayments) {
       if (p.sale_id && !paymentMethodBySaleId.has(p.sale_id)) {
         paymentMethodBySaleId.set(p.sale_id, p.method || 'Cash');
       }
     }
 
-    const topRecent = sales
+    const topRecent = safeSales
       .slice(0, 10)
       .map(sale => ({
         ...sale,
@@ -102,7 +134,7 @@ export default function DashboardPage() {
     let stockSum = 0;
     const lowStock: typeof items = [];
     const outOfStock: typeof items = [];
-    for (const item of items) {
+    for (const item of safeItems) {
       stockSum += Number(item.quantity || 0);
       if (item.type === 'product') {
         if (item.quantity === 0) outOfStock.push(item);
@@ -113,7 +145,7 @@ export default function DashboardPage() {
     const todayStr = new Date().toDateString();
     let tSalesCount = 0;
     let tRevenue = 0;
-    for (const s of sales) {
+    for (const s of safeSales) {
       if (new Date(s.sold_at || s.created_at).toDateString() === todayStr) {
         tSalesCount++;
         tRevenue += Number(s.total || 0);
@@ -121,14 +153,14 @@ export default function DashboardPage() {
     }
 
     let unpaidDebts = 0;
-    for (const d of customerDebts) {
+    for (const d of safeDebts) {
       if (d.status !== 'paid') {
         unpaidDebts += Number(d.balance_amount || 0);
       }
     }
 
     let tExpenses = 0;
-    for (const e of expenses) {
+    for (const e of safeExpenses) {
       if (
         e.status !== 'reversed' &&
         e.expense_type !== 'Purchase' &&
@@ -152,6 +184,17 @@ export default function DashboardPage() {
     };
   }, [sales, customers, payments, items, customerDebts, expenses]);
 
+  if (isPharmacyMode) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center">
+        <div className="flex items-center gap-3 text-muted-foreground text-sm font-semibold">
+          <Activity size={18} className="animate-spin text-primary" />
+          <span>Loading Pharmacy Dashboard...</span>
+        </div>
+      </div>
+    );
+  }
+
   const hasInventoryFeature = hasFeature('inventory');
 
   const startSale = () => {
@@ -164,6 +207,10 @@ export default function DashboardPage() {
   };
 
   const currentDate = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+
+  if (isHrmMode) {
+    return <HrmExecutiveDashboard />;
+  }
 
   return (
     <div className="min-h-screen bg-background">

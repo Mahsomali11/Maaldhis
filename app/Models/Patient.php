@@ -45,5 +45,20 @@ class Patient extends Model
     {
         return $this->dentalCharts();
     }
+
+    public function assignedDoctor()
+    {
+        return $this->belongsTo(Doctor::class, 'assigned_doctor_id');
+    }
+
+    public function prescriptions()
+    {
+        return $this->hasMany(Prescription::class, 'patient_id')->orderBy('created_at', 'desc');
+    }
+
+    public function pharmacySales()
+    {
+        return $this->hasMany(PharmacySale::class, 'patient_id')->orderBy('created_at', 'desc');
+    }
 }
 

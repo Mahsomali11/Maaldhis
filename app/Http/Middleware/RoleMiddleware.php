@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Symfony\Component\HttpFoundation\Response;
 use App\Support\PerformanceCache;
+use App\Support\StoreAccessHelper;
 
 /**
  * RoleMiddleware — Enforces strict role and portal separation between:
@@ -72,9 +73,9 @@ class RoleMiddleware
 
         $userStoreRole = strtolower((string) ($ctx['is_owner'] ? 'owner' : ($ctx['role'] ?? 'staff')));
 
-        // Store Owners ('owner') implicitly satisfy Store Admin ('admin') requirements within their store
+        // Store Owners ('owner') and Store/Clinic/Pharmacy Managers implicitly satisfy Store Admin ('admin') requirements within their store
         $effectiveRoles = [$userStoreRole, 'staff'];
-        if ($userStoreRole === 'owner') {
+        if (in_array($userStoreRole, ['owner', 'clinic_admin', 'pharmacy_manager'], true)) {
             $effectiveRoles[] = 'admin';
         }
 
@@ -86,7 +87,9 @@ class RoleMiddleware
                     'error' => 'Forbidden: Insufficient store role permissions.',
                 ], 403);
             }
-            return redirect('/dashboard');
+            $activeStore = StoreAccessHelper::resolveActiveStore($request, $user, $ctx);
+            $landingRoute = StoreAccessHelper::getLandingRouteForStore($activeStore);
+            return redirect($landingRoute)->with('error', 'Access denied: you do not have permission to view that page.');
         }
 
         return $next($request);

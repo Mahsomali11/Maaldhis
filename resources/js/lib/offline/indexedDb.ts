@@ -146,6 +146,80 @@ export async function cacheRecords(table: string, records: any[]): Promise<void>
 }
 
 /**
+ * Authoritatively replace cached records for a specific (table, storeId) pair,
+ * pruning stale records deleted/deduplicated on the server while preserving any
+ * unsynced offline records still queued in sync_queue.
+ */
+export async function replaceStoreCachedRecords(table: string, storeId: string, records: any[]): Promise<void> {
+  if (!storeId || !Array.isArray(records)) return;
+
+  try {
+    const db = await openOfflineDB();
+    const tx = db.transaction(['cached_records', 'sync_queue'], 'readwrite');
+    const cacheStore = tx.objectStore('cached_records');
+    const syncStore = tx.objectStore('sync_queue');
+
+    const [existingEntries, queuedItems] = await Promise.all([
+      new Promise<CachedRecordEntry[]>((resolve, reject) => {
+        const req = cacheStore.index('by_table').getAll(table);
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => reject(req.error);
+      }),
+      new Promise<SyncQueueItem[]>((resolve, reject) => {
+        const req = syncStore.getAll();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => reject(req.error);
+      }),
+    ]);
+
+    const targetStoreId = String(storeId);
+    const pendingIds = new Set<string>();
+    for (const q of queuedItems) {
+      if (q.table === table && String(q.store_id || q.payload?.store_id || '') === targetStoreId && q.payload?.id) {
+        pendingIds.add(String(q.payload.id));
+      }
+    }
+
+    const incomingIds = new Set<string>();
+    for (const record of records) {
+      if (record && typeof record === 'object' && (record.id || record.uuid)) {
+        incomingIds.add(String(record.id || record.uuid));
+      }
+    }
+
+    for (const entry of existingEntries) {
+      const entryStoreId = String(entry.store_id || entry.data?.store_id || '');
+      if (entryStoreId === targetStoreId && !incomingIds.has(String(entry.id)) && !pendingIds.has(String(entry.id))) {
+        cacheStore.delete(entry.cache_key);
+      }
+    }
+
+    const now = new Date().toISOString();
+    for (const record of records) {
+      if (!record || typeof record !== 'object') continue;
+      const id = record.id || record.uuid;
+      if (!id) continue;
+      const recStoreId = record.store_id || storeId;
+      cacheStore.put({
+        cache_key: `${table}::${id}`,
+        table,
+        id: String(id),
+        store_id: String(recStoreId),
+        data: record,
+        updated_at: now,
+      });
+    }
+
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (err) {
+    console.warn(`[OfflineDB] Failed to replace cached records for ${table} (${storeId}):`, err);
+  }
+}
+
+/**
  * Retrieve cached records for a given table and optional store_id.
  */
 export async function getCachedRecords(table: string, storeId?: string): Promise<any[]> {

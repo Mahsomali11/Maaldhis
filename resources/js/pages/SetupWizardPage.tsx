@@ -4,6 +4,7 @@ import { useApp } from '@/context/AppContext';
 import { toast } from 'sonner';
 import { Progress } from '@/components/ui/progress';
 import { Sparkles, Package, Users, UserPlus, CreditCard, Rocket, Plus, Trash2 } from 'lucide-react';
+import { isValidEmail, normalizeEmail } from '@/lib/validation';
 
 const STARTER_TEMPLATES: Record<string, { name: string; cost: number; sell: number }[]> = {
   'Phone Accessories': [
@@ -83,57 +84,80 @@ export default function SetupWizardPage() {
   };
 
   const saveProducts = async () => {
-    if (!currentStore) return;
-    setSaving(true);
-    const validProducts = products.filter(p => p.name.trim());
-    for (const p of validProducts) {
-      await addItem({
-        store_id: currentStore.id,
-        name: p.name,
-        barcode: p.barcode,
-        cost_price: p.cost,
-        sell_price: p.sell,
-        quantity: p.quantity,
-        item_code: '',
-        type: 'product',
-        low_stock_threshold: 5,
-        is_active: true,
-      });
+    if (!currentStore) {
+      toast.error('No active store selected.');
+      return;
     }
-    if (validProducts.length > 0) toast.success(`${validProducts.length} products added!`);
-    setSaving(false);
-    setStep(3);
+    setSaving(true);
+    try {
+      const validProducts = products.filter(p => p.name.trim());
+      for (const p of validProducts) {
+        await addItem({
+          store_id: currentStore.id,
+          name: p.name.trim(),
+          barcode: p.barcode,
+          cost_price: Number.isFinite(Number(p.cost)) ? Number(p.cost) : 0,
+          sell_price: Number.isFinite(Number(p.sell)) ? Number(p.sell) : 0,
+          quantity: Number.isFinite(Number(p.quantity)) ? Number(p.quantity) : 0,
+          item_code: '',
+          type: 'product',
+          low_stock_threshold: 5,
+          is_active: true,
+        });
+      }
+      if (validProducts.length > 0) toast.success(`${validProducts.length} products added!`);
+      setStep(3);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to save products');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const saveCustomer = async () => {
     if (!currentStore || !customer.name.trim()) { setStep(4); return; }
     setSaving(true);
-    await addCustomer({
-      store_id: currentStore.id,
-      name: customer.name,
-      phone: customer.phone,
-      address: customer.address,
-      customer_code: '',
-    });
-    toast.success('Customer added!');
-    setSaving(false);
-    setStep(4);
+    try {
+      await addCustomer({
+        store_id: currentStore.id,
+        name: customer.name,
+        phone: customer.phone,
+        address: customer.address,
+        customer_code: '',
+      });
+      toast.success('Customer added!');
+      setStep(4);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to add customer');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const saveStaff = async () => {
     if (!currentStore || !staff.name.trim()) { setStep(5); return; }
+    const normalizedEmail = normalizeEmail(staff.email);
+    if (!isValidEmail(normalizedEmail)) {
+      toast.error('Please enter a valid email address (e.g. name@example.com).');
+      return;
+    }
     setSaving(true);
-    await addStaffAccount({
-      store_id: currentStore.id,
-      full_name: staff.name,
-      email: staff.email,
-      phone: '',
-      role: staff.role as any,
-      is_active: true,
-    });
-    toast.success('Staff member added!');
-    setSaving(false);
-    setStep(5);
+    try {
+      await addStaffAccount({
+        store_id: currentStore.id,
+        full_name: staff.name.trim(),
+        email: normalizedEmail,
+        phone: '',
+        role: staff.role as any,
+        is_active: true,
+      });
+      toast.success('Staff member added!');
+      setStep(5);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to add staff member');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const finishSetup = () => {

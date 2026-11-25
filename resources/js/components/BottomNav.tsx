@@ -15,13 +15,21 @@ const dentalNavItems = [
   { label: 'Billing', icon: Stethoscope, path: '/dental-billing' },
 ];
 
+const pharmacyNavItems = [
+  { label: 'Home', icon: Home, path: '/pharmacy/dashboard' },
+  { label: 'Patients', icon: Users, path: '/pharmacy/patients' },
+  { label: 'Doctors', icon: Stethoscope, path: '/pharmacy/doctors' },
+];
+
 export default function BottomNav() {
   const navigate = (url, options) => router.visit(url, options);
   const { url } = usePage(); const location = { pathname: url };
   const { currentStore, user } = useApp();
   const role = user?.role || 'owner';
-  let navItems = currentStore?.business_type === 'dental_clinic' ? dentalNavItems : retailNavItems;
-  if (currentStore?.business_type === 'dental_clinic' && (role === 'receptionist' || role === 'front_desk')) {
+  const isDental = currentStore?.business_type === 'dental_clinic';
+  const isPharmacy = currentStore?.business_type === 'pharmacy' || (!isDental && Boolean(currentStore?.has_pharmacy_module));
+  let navItems = isDental ? dentalNavItems : isPharmacy ? pharmacyNavItems : retailNavItems;
+  if (isDental && (role === 'receptionist' || role === 'front_desk')) {
     navItems = navItems.filter(item => item.path !== '/dental-billing');
   }
 

@@ -2,15 +2,35 @@ import { useState, useMemo, useEffect, lazy, Suspense } from 'react';
 import { useApp } from '@/context/AppContext';
 import { api as apiClient } from '@/api';
 import PageHeader from '@/components/PageHeader';
-import { Plus, X, Package, Search, PlusCircle, Trash2, CheckCircle2, Clock, FileText, ScanBarcode, RotateCcw, AlertTriangle } from 'lucide-react';
+import QuickAddMedicineModal from '@/components/pharmacy/QuickAddMedicineModal';
+import { formatMultiUnitStock, type PharmacyMedicine, type PharmacyUnit } from '@/lib/pharmacy';
+import { Plus, X, Package, Search, PlusCircle, Trash2, CheckCircle2, Clock, FileText, ScanBarcode, RotateCcw, AlertTriangle, Calendar } from 'lucide-react';
 import { SearchableSelect } from '@/components/ui/searchable-select';
+import { ItemNameTypeaheadInput } from '@/components/ItemNameTypeaheadInput';
 import { toast } from 'sonner';
 
 const BarcodeScanner = lazy(() => import('@/components/BarcodeScanner'));
+
+const DENTAL_ITEM_CATEGORIES = [
+  'Dental Consumables & Materials',
+  'Oral Care Products (Retail)',
+  'Surgical & Extraction Supplies',
+  'Endodontic Materials',
+  'Post-Op & Care Packages',
+  'Infection Control & PPE',
+  'Other Dental Supplies',
+];
+
 export default function PurchasesPage() {
-  const { purchases, purchaseItems: globalPurchaseItems, suppliers, items, categories, currentStore, formatCurrency, recordPurchase, refreshData, userRole } = useApp();
+  const {
+    purchases, purchaseItems: globalPurchaseItems, suppliers, items, dentalItems, categories,
+    pharmacyMedicines, pharmacyUnits, pharmacyBatches,
+    currentStore, formatCurrency, recordPurchase, refreshData, userRole,
+  } = useApp();
   const isGroceryMode = currentStore?.business_type === 'grocery_bulk';
-  const canManagePurchases = !userRole || userRole === 'owner' || userRole === 'admin' || userRole === 'clinic_admin';
+  const isDentalMode = currentStore?.business_type === 'dental_clinic' || currentStore?.business_type === 'dental';
+  const isPharmacyMode = currentStore?.business_type === 'pharmacy' || (Boolean(currentStore?.has_pharmacy_module) && !isDentalMode);
+  const canManagePurchases = !userRole || ['owner', 'admin', 'clinic_admin', 'pharmacy_manager'].includes(userRole);
   const [showForm, setShowForm] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedPurchase, setSelectedPurchase] = useState<any | null>(null);
@@ -41,12 +61,18 @@ export default function PurchasesPage() {
     sell_price: number;
     unit_type?: 'base' | 'wholesale';
     conversion_factor?: number;
+    unit_id?: string;
+    unit_name?: string;
+    batch_number?: string;
+    expiry_date?: string;
   }[]>([]);
   const [updateCostPrice, setUpdateCostPrice] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Quick Add Product State
   const [showQuickAddProduct, setShowQuickAddProduct] = useState(false);
+  const [showQuickAddMedicine, setShowQuickAddMedicine] = useState(false);
+  const [quickAddTargetRowIndex, setQuickAddTargetRowIndex] = useState<number | null>(null);
   const [quickAddName, setQuickAddName] = useState('');
   const [quickAddCategory, setQuickAddCategory] = useState('');
   const [quickAddSubCategory, setQuickAddSubCategory] = useState('');
@@ -62,16 +88,109 @@ export default function PurchasesPage() {
   const [quickAddLowStock, setQuickAddLowStock] = useState('5');
   const [showScanner, setShowScanner] = useState(false);
   const [isSubmittingProduct, setIsSubmittingProduct] = useState(false);
+  const [newlyAddedDentalItems, setNewlyAddedDentalItems] = useState<any[]>([]);
+  const [newlyAddedMedicines, setNewlyAddedMedicines] = useState<PharmacyMedicine[]>([]);
+  const [newlyAddedMedUnits, setNewlyAddedMedUnits] = useState<PharmacyUnit[]>([]);
 
-  // Category computation
+  // Category & Catalog computation
   const storeItems = useMemo(() => items.filter(i => i.store_id === currentStore?.id && i.type === 'product' && i.is_active), [items, currentStore]);
+  const storeDentalItems = useMemo(() => {
+    if (!currentStore) return [];
+    const merged = new Map<string, any>();
+    for (const d of dentalItems || []) {
+      if (d.store_id === currentStore.id && d.is_active !== false) {
+        merged.set(d.id, d);
+      }
+    }
+    for (const d of newlyAddedDentalItems) {
+      if (d.store_id === currentStore.id && d.is_active !== false) {
+        merged.set(d.id, d);
+      }
+    }
+    return Array.from(merged.values());
+  }, [dentalItems, newlyAddedDentalItems, currentStore]);
+
+  const storeMedicines = useMemo(() => {
+    if (!currentStore) return [];
+    const merged = new Map<string, PharmacyMedicine>();
+    for (const m of pharmacyMedicines || []) {
+      if (m.store_id === currentStore.id && m.is_active !== false) {
+        merged.set(m.id, m);
+      }
+    }
+    for (const m of newlyAddedMedicines) {
+      if (m.store_id === currentStore.id && m.is_active !== false) {
+        merged.set(m.id, m);
+      }
+    }
+    return Array.from(merged.values()).sort((a, b) => a.brand_name.localeCompare(b.brand_name));
+  }, [pharmacyMedicines, newlyAddedMedicines, currentStore]);
+
+  const storeMedUnits = useMemo(() => {
+    if (!currentStore) return [];
+    const merged = new Map<string, PharmacyUnit>();
+    for (const u of pharmacyUnits || []) {
+      if (u.store_id === currentStore.id) {
+        merged.set(u.id, u);
+      }
+    }
+    for (const u of newlyAddedMedUnits) {
+      if (u.store_id === currentStore.id) {
+        merged.set(u.id, u);
+      }
+    }
+    return Array.from(merged.values());
+  }, [pharmacyUnits, newlyAddedMedUnits, currentStore]);
+
+  const getMedicineBaseStock = (medicineId: string): number => {
+    if (!currentStore?.id || !medicineId) return 0;
+    return (pharmacyBatches || [])
+      .filter(b => b.store_id === currentStore.id && b.medicine_id === medicineId && b.status === 'active')
+      .reduce((sum, b) => sum + (Number(b.current_stock_base) || 0), 0);
+  };
+
   const storeCategories = useMemo(() => categories.filter(c => c.store_id === currentStore?.id), [categories, currentStore]);
   const allCategoryNames = useMemo(() => {
+    if (isDentalMode) {
+      const existingDentalCategories = Array.from(new Set(storeDentalItems.map(i => i.category).filter(Boolean)));
+      return Array.from(new Set([...DENTAL_ITEM_CATEGORIES, ...storeCategories.filter(c => !c.parent_id).map(c => c.name), ...existingDentalCategories]));
+    }
     const existingItemCategories = Array.from(new Set(storeItems.map(i => i.category).filter(Boolean)));
     return Array.from(new Set([...storeCategories.filter(c => !c.parent_id).map(c => c.name), ...existingItemCategories]));
-  }, [storeCategories, storeItems]);
+  }, [isDentalMode, storeCategories, storeItems, storeDentalItems]);
+
+  const findCatalogItem = (itemId: string) => {
+    if (isPharmacyMode) {
+      const med = storeMedicines.find(m => m.id === itemId) || (pharmacyMedicines || []).find(m => m.id === itemId);
+      if (!med) return undefined;
+      return {
+        ...med,
+        name: `${med.brand_name}${med.strength ? ` (${med.strength})` : ''}`,
+      };
+    }
+    if (isDentalMode) {
+      return storeDentalItems.find(d => d.id === itemId)
+        || (dentalItems || []).find(d => d.id === itemId)
+        || items.find(i => i.id === itemId);
+    }
+    return items.find(i => i.id === itemId);
+  };
+
+  const getCatalogStock = (record: any) => {
+    if (isPharmacyMode) {
+      return record?.id ? getMedicineBaseStock(record.id) : 0;
+    }
+    return Number(
+      isDentalMode
+        ? (record?.stock_quantity ?? record?.quantity ?? 0)
+        : (record?.quantity ?? record?.stock_quantity ?? 0)
+    );
+  };
 
   useEffect(() => {
+    setNewlyAddedDentalItems([]);
+    setNewlyAddedMedicines([]);
+    setNewlyAddedMedUnits([]);
     if (!currentStore) return;
     apiClient
       .from('payment_accounts')
@@ -84,7 +203,17 @@ export default function PurchasesPage() {
           setPaymentAccountId(data[0].id);
         }
       });
-  }, [currentStore?.id]);
+
+    if (isPharmacyMode && (pharmacyMedicines || []).length === 0) {
+      Promise.all([
+        apiClient.from('pharmacy_medicines').select('*').eq('store_id', currentStore.id),
+        apiClient.from('pharmacy_units').select('*').eq('store_id', currentStore.id),
+      ]).then(([medRes, unitRes]) => {
+        if (medRes.data && medRes.data.length > 0) setNewlyAddedMedicines(medRes.data);
+        if (unitRes.data && unitRes.data.length > 0) setNewlyAddedMedUnits(unitRes.data);
+      }).catch(() => {});
+    }
+  }, [currentStore?.id, isPharmacyMode]);
 
   // Derived Values
   const filteredPurchases = useMemo(() => {
@@ -101,7 +230,21 @@ export default function PurchasesPage() {
   }, [purchaseItems]);
 
   const handleAddItem = () => {
-    setPurchaseItems([...purchaseItems, { item_id: '', quantity: 1, cost_price: 0, sell_price: 0, unit_type: 'base', conversion_factor: 1 }]);
+    setPurchaseItems([
+      ...purchaseItems,
+      {
+        item_id: '',
+        quantity: 1,
+        cost_price: 0,
+        sell_price: 0,
+        unit_type: 'base',
+        conversion_factor: 1,
+        unit_id: '',
+        unit_name: '',
+        batch_number: '',
+        expiry_date: '',
+      },
+    ]);
   };
 
   const handleRemoveItem = (index: number) => {
@@ -110,15 +253,55 @@ export default function PurchasesPage() {
 
   const handleItemChange = (index: number, field: string, value: any) => {
     const newItems = [...purchaseItems];
-    if (field === 'item_id') {
-      const selectedItem = items.find(i => i.id === value);
+    if (isPharmacyMode && field === 'item_id') {
+      const selectedMed = storeMedicines.find(m => m.id === value);
+      const medUnits = storeMedUnits
+        .filter(u => u.medicine_id === value)
+        .sort((a, b) => (Number(b.multiplier_to_base) || 1) - (Number(a.multiplier_to_base) || 1));
+      const defaultUnit = medUnits.find(u => u.is_default_selling) || medUnits[0];
+      const factor = Math.max(0.001, Number(defaultUnit?.multiplier_to_base) || 1);
+
+      newItems[index] = {
+        ...newItems[index],
+        item_id: value,
+        unit_id: defaultUnit?.id || '',
+        unit_name: defaultUnit?.unit_name || selectedMed?.dosage_form || 'Unit',
+        unit_type: factor > 1 ? 'wholesale' : 'base',
+        conversion_factor: factor,
+        cost_price: Number(defaultUnit?.cost_price ?? 0),
+        sell_price: Number(defaultUnit?.price ?? 0),
+      };
+    } else if (isPharmacyMode && field === 'unit_id') {
+      const currentRow = newItems[index];
+      const nextUnit = storeMedUnits.find(u => u.id === value);
+      if (nextUnit) {
+        const prevFactor = Math.max(0.001, Number(currentRow.conversion_factor) || 1);
+        const nextFactor = Math.max(0.001, Number(nextUnit.multiplier_to_base) || 1);
+        const nextCost = nextUnit.cost_price != null && Number(nextUnit.cost_price) > 0
+          ? Number(nextUnit.cost_price)
+          : currentRow.cost_price > 0
+            ? Number(((Number(currentRow.cost_price) / prevFactor) * nextFactor).toFixed(2))
+            : 0;
+
+        newItems[index] = {
+          ...currentRow,
+          unit_id: nextUnit.id,
+          unit_name: nextUnit.unit_name,
+          unit_type: nextFactor > 1 ? 'wholesale' : 'base',
+          conversion_factor: nextFactor,
+          cost_price: nextCost,
+          sell_price: Number(nextUnit.price ?? 0),
+        };
+      }
+    } else if (field === 'item_id') {
+      const selectedItem = findCatalogItem(value);
       newItems[index] = {
         ...newItems[index],
         item_id: value,
         unit_type: 'base',
         conversion_factor: 1,
-        cost_price: selectedItem ? Number(selectedItem.cost_price) : 0,
-        sell_price: selectedItem ? Number(selectedItem.retail_price ?? selectedItem.sell_price) : 0
+        cost_price: selectedItem ? Number(selectedItem.cost_price ?? 0) : 0,
+        sell_price: selectedItem ? Number(selectedItem.retail_price ?? selectedItem.sell_price ?? 0) : 0
       };
     } else if (field === 'unit_type') {
       const currentRow = newItems[index];
@@ -159,6 +342,62 @@ export default function PurchasesPage() {
     setPurchaseItems(newItems);
   };
 
+  const handleQuickAddMedicineSuccess = (createdMedicine: PharmacyMedicine, createdUnits: PharmacyUnit[]) => {
+    setNewlyAddedMedicines(prev => [createdMedicine, ...prev.filter(m => m.id !== createdMedicine.id)]);
+    if (createdUnits.length > 0) {
+      setNewlyAddedMedUnits(prev => [
+        ...createdUnits,
+        ...prev.filter(u => !createdUnits.some(cu => cu.id === u.id)),
+      ]);
+    }
+
+    const sortedUnits = [...createdUnits].sort(
+      (a, b) => (Number(b.multiplier_to_base) || 1) - (Number(a.multiplier_to_base) || 1)
+    );
+    const defaultUnit = sortedUnits.find(u => u.is_default_selling) || sortedUnits[0];
+    const factor = Math.max(0.001, Number(defaultUnit?.multiplier_to_base) || 1);
+
+    setPurchaseItems(prev => {
+      const next = [...prev];
+      const emptyIdx =
+        quickAddTargetRowIndex !== null &&
+        next[quickAddTargetRowIndex] &&
+        !next[quickAddTargetRowIndex].item_id
+          ? quickAddTargetRowIndex
+          : next.findIndex(r => !r.item_id);
+
+      const newRowValues = {
+        item_id: createdMedicine.id,
+        unit_id: defaultUnit?.id || '',
+        unit_name: defaultUnit?.unit_name || createdMedicine.dosage_form || 'Unit',
+        unit_type: (factor > 1 ? 'wholesale' : 'base') as 'base' | 'wholesale',
+        conversion_factor: factor,
+        cost_price: Number(defaultUnit?.cost_price ?? 0),
+        sell_price: Number(defaultUnit?.price ?? 0),
+      };
+
+      if (emptyIdx >= 0) {
+        next[emptyIdx] = {
+          ...next[emptyIdx],
+          ...newRowValues,
+          quantity: next[emptyIdx].quantity > 0 ? next[emptyIdx].quantity : 1,
+        };
+      } else {
+        next.push({
+          ...newRowValues,
+          quantity: 1,
+          batch_number: '',
+          expiry_date: '',
+        });
+      }
+      return next;
+    });
+
+    setShowQuickAddMedicine(false);
+    setQuickAddTargetRowIndex(null);
+    if (refreshData) refreshData();
+  };
+
   const handleQuickAddProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentStore || isSubmittingProduct) return;
@@ -166,42 +405,64 @@ export default function PurchasesPage() {
 
     try {
       const parsedRetailPrice = Number(quickAddSellingPrice) || 0;
-      const parsedWholesalePrice = isGroceryMode && quickAddWholesaleUnit.trim() && quickAddWholesalePrice !== ''
-        ? Number(quickAddWholesalePrice)
-        : null;
-      const parsedConversionFactor = isGroceryMode && quickAddWholesaleUnit.trim() && Number(quickAddConversionFactor) > 0
-        ? Number(quickAddConversionFactor)
-        : 1;
+      let newItem: any = null;
 
-      const { data, error } = await apiClient.from('items').insert({
-        store_id: currentStore.id,
-        name: quickAddName,
-        type: 'product',
-        category: quickAddCategory || 'General',
-        sub_category_id: quickAddSubCategory || null,
-        barcode: quickAddBarcode,
-        low_stock_threshold: Number(quickAddLowStock) || 5,
-        cost_price: Number(quickAddCostPrice) || 0,
-        sell_price: parsedRetailPrice,
-        retail_price: parsedRetailPrice,
-        allow_decimal_qty: isGroceryMode ? Boolean(quickAddAllowDecimalQty) : false,
-        base_unit: isGroceryMode ? (quickAddBaseUnit.trim() || 'KG') : 'Piece',
-        wholesale_unit: isGroceryMode && quickAddWholesaleUnit.trim() ? quickAddWholesaleUnit.trim() : null,
-        conversion_factor: isGroceryMode ? parsedConversionFactor : 1,
-        wholesale_price: isGroceryMode ? parsedWholesalePrice : null,
-        quantity: 0,
-        is_active: true
-      });
+      if (isDentalMode) {
+        const autoCode = `DEN-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+        const { data, error } = await apiClient.from('dental_items').insert({
+          store_id: currentStore.id,
+          name: quickAddName.trim(),
+          code: quickAddBarcode.trim() || autoCode,
+          category: quickAddCategory || DENTAL_ITEM_CATEGORIES[0],
+          cost_price: Number(quickAddCostPrice) || 0,
+          retail_price: parsedRetailPrice,
+          stock_quantity: 0,
+          reorder_level: Number(quickAddLowStock) || 5,
+          is_active: true,
+        });
 
-      if (error) throw new Error(error.message || 'Failed to add product');
+        if (error) throw new Error(error.message || 'Failed to add dental consumable');
+        newItem = Array.isArray(data) ? data[0] : data;
+        if (newItem) {
+          setNewlyAddedDentalItems(prev => [...prev, newItem]);
+        }
+      } else {
+        const parsedWholesalePrice = isGroceryMode && quickAddWholesaleUnit.trim() && quickAddWholesalePrice !== ''
+          ? Number(quickAddWholesalePrice)
+          : null;
+        const parsedConversionFactor = isGroceryMode && quickAddWholesaleUnit.trim() && Number(quickAddConversionFactor) > 0
+          ? Number(quickAddConversionFactor)
+          : 1;
 
-      // Ensure data exists
-      const newItem = Array.isArray(data) ? data[0] : data;
+        const { data, error } = await apiClient.from('items').insert({
+          store_id: currentStore.id,
+          name: quickAddName,
+          type: 'product',
+          category: quickAddCategory || 'General',
+          sub_category_id: quickAddSubCategory || null,
+          barcode: quickAddBarcode,
+          low_stock_threshold: Number(quickAddLowStock) || 5,
+          cost_price: Number(quickAddCostPrice) || 0,
+          sell_price: parsedRetailPrice,
+          retail_price: parsedRetailPrice,
+          allow_decimal_qty: isGroceryMode ? Boolean(quickAddAllowDecimalQty) : false,
+          base_unit: isGroceryMode ? (quickAddBaseUnit.trim() || 'KG') : 'Piece',
+          wholesale_unit: isGroceryMode && quickAddWholesaleUnit.trim() ? quickAddWholesaleUnit.trim() : null,
+          conversion_factor: isGroceryMode ? parsedConversionFactor : 1,
+          wholesale_price: isGroceryMode ? parsedWholesalePrice : null,
+          quantity: 0,
+          is_active: true
+        });
 
-      // Add to global items temporarily so dropdown finds it immediately
+        if (error) throw new Error(error.message || 'Failed to add product');
+        newItem = Array.isArray(data) ? data[0] : data;
+        // Add to global items temporarily so dropdown finds it immediately
+        if (newItem) {
+          items.push(newItem);
+        }
+      }
+
       if (newItem) {
-        items.push(newItem);
-
         // Add to purchase line items
         const newItems = [...purchaseItems];
         newItems.push({
@@ -233,7 +494,7 @@ export default function PurchasesPage() {
       setQuickAddInitialQuantity('');
       setQuickAddLowStock('5');
     } catch (err: any) {
-      alert(err.message || 'Error saving product');
+      alert(err.message || (isDentalMode ? 'Error saving dental consumable' : 'Error saving product'));
     } finally {
       setIsSubmittingProduct(false);
     }
@@ -252,6 +513,14 @@ export default function PurchasesPage() {
     if (hasInvalidItems) {
       alert("Please ensure all selected items have a valid quantity and cost price.");
       return;
+    }
+
+    if (isPharmacyMode && status === 'completed') {
+      const missingBatch = purchaseItems.some(i => !i.batch_number?.trim() || !i.expiry_date);
+      if (missingBatch) {
+        toast.error('Please enter both Batch Number and Expiry Date for every medicine row.');
+        return;
+      }
     }
 
     setIsSubmitting(true);
@@ -287,15 +556,37 @@ export default function PurchasesPage() {
   };
 
   const resolveLineMeta = (pi: any) => {
-    const product = items.find(i => i.id === pi.item_id);
+    const product = findCatalogItem(pi.item_id);
+    if (isPharmacyMode) {
+      const medUnits = storeMedUnits.filter(u => u.medicine_id === pi.item_id);
+      const baseUnitObj = medUnits.find(u => u.is_base_unit);
+      const baseUnitLabel = baseUnitObj?.unit_name || product?.dosage_form || 'Unit';
+      const factor = Math.max(0.001, Number(pi.conversion_factor || 1));
+      const unitName = pi.unit_name || baseUnitLabel;
+      const baseQty = pi.base_quantity !== undefined && pi.base_quantity !== null
+        ? Number(Number(pi.base_quantity).toFixed(3))
+        : Number(((Number(pi.quantity || 0)) * factor).toFixed(3));
+      return {
+        product,
+        unitType: (factor > 1 ? 'wholesale' : 'base') as 'base' | 'wholesale',
+        unitName,
+        factor,
+        baseQty,
+        baseUnitLabel,
+        wholesaleUnitLabel: factor > 1 ? unitName : '',
+        itemFactor: factor,
+        batchNumber: pi.batch_number || '',
+        expiryDate: pi.expiry_date || '',
+      };
+    }
     if (!isGroceryMode) {
       return {
         product,
         unitType: 'base' as const,
-        unitName: 'Piece',
+        unitName: isDentalMode ? 'Unit' : 'Piece',
         factor: 1,
-        baseQty: Math.round(Number(pi.quantity || 0)),
-        baseUnitLabel: 'Piece',
+        baseQty: isDentalMode ? Number(Number(pi.quantity || 0).toFixed(2)) : Math.round(Number(pi.quantity || 0)),
+        baseUnitLabel: isDentalMode ? 'Unit' : 'Piece',
         wholesaleUnitLabel: '',
         itemFactor: 1,
       };
@@ -386,11 +677,16 @@ export default function PurchasesPage() {
     if (!returnTarget || isSubmittingReturn) return;
 
     const validItems = returnLines
-      .map(line => ({
-        purchase_item_id: line.purchase_item_id,
-        return_quantity: Number(line.return_quantity || 0),
-        return_unit_type: isGroceryMode ? line.return_unit_type : 'base',
-      }))
+      .map(line => {
+        const pi = globalPurchaseItems.find((p: any) => p.id === line.purchase_item_id);
+        const meta = pi ? resolveLineMeta(pi) : null;
+        return {
+          purchase_item_id: line.purchase_item_id,
+          return_quantity: Number(line.return_quantity || 0),
+          return_unit_type: isPharmacyMode ? 'pharmacy' : (isGroceryMode ? line.return_unit_type : 'base'),
+          ...(isPharmacyMode && meta ? { return_conversion_factor: meta.factor } : {}),
+        };
+      })
       .filter(line => line.return_quantity > 0);
 
     if (validItems.length === 0) {
@@ -458,7 +754,13 @@ export default function PurchasesPage() {
               <Package size={32} className="text-primary" />
             </div>
             <h3 className="text-xl font-bold text-foreground mb-2">No purchases found</h3>
-            <p className="text-muted-foreground text-sm max-w-sm">Record new incoming stock from your suppliers.</p>
+            <p className="text-muted-foreground text-sm max-w-sm">
+              {isPharmacyMode
+                ? 'Record incoming medicines, packaging units, and FEFO supplier batches.'
+                : isDentalMode
+                  ? 'Record incoming dental consumables and clinical supplies from your suppliers.'
+                  : 'Record new incoming stock from your suppliers.'}
+            </p>
             <button
               onClick={() => setShowForm(true)}
               className="mt-6 px-6 py-2.5 bg-primary text-primary-foreground rounded-xl text-sm font-bold shadow-sm"
@@ -680,15 +982,27 @@ export default function PurchasesPage() {
                             <tr key={item.id} className="hover:bg-muted/30 transition-colors">
                               <td className="px-4 py-3 text-sm font-bold text-foreground">
                                 {meta.product?.name || 'Unknown Item'}
+                                {meta.batchNumber && (
+                                  <span className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                                    <span className="px-2 py-0.5 rounded-md bg-muted border border-border font-mono font-bold text-foreground">
+                                      Batch: {meta.batchNumber}
+                                    </span>
+                                    {meta.expiryDate && (
+                                      <span className="px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-semibold">
+                                        Exp: {String(meta.expiryDate).split('T')[0]}
+                                      </span>
+                                    )}
+                                  </span>
+                                )}
                                 {Number(item.returned_quantity || 0) > 0 && (
                                   <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-500 text-[10px] font-bold">
-                                    Returned: {Number(item.returned_quantity)} {isGroceryMode ? meta.unitName : ''}
+                                    Returned: {Number(item.returned_quantity)} {(isGroceryMode || isPharmacyMode) ? meta.unitName : ''}
                                   </span>
                                 )}
                               </td>
                               <td className="px-4 py-3 text-sm text-center">
-                                {item.quantity} {isGroceryMode ? meta.unitName : ''}
-                                {isGroceryMode && meta.unitType === 'wholesale' && meta.factor > 1 && (
+                                {item.quantity} {(isGroceryMode || isPharmacyMode) ? meta.unitName : ''}
+                                {(isGroceryMode || isPharmacyMode) && meta.factor > 1 && (
                                   <span className="block text-[10px] text-muted-foreground">
                                     ({meta.baseQty} {meta.baseUnitLabel})
                                   </span>
@@ -696,7 +1010,7 @@ export default function PurchasesPage() {
                               </td>
                               <td className="px-4 py-3 text-sm text-right text-muted-foreground">
                                 {formatCurrency(item.cost_price)}
-                                {isGroceryMode && <span className="text-[10px] ml-0.5">/{meta.unitName}</span>}
+                                {(isGroceryMode || isPharmacyMode) && <span className="text-[10px] ml-0.5">/{meta.unitName}</span>}
                               </td>
                               <td className="px-4 py-3 text-sm font-bold text-foreground text-right">{formatCurrency(item.subtotal)}</td>
                             </tr>
@@ -762,31 +1076,38 @@ export default function PurchasesPage() {
                   const meta = resolveLineMeta(pi);
                   const product = meta.product;
                   const hasWholesaleOption = isGroceryMode && Boolean(meta.wholesaleUnitLabel) && meta.itemFactor > 1;
-                  const selectedReturnFactor = isGroceryMode && rLine.return_unit_type === 'wholesale' && hasWholesaleOption
-                    ? meta.itemFactor
-                    : 1;
-                  const selectedReturnUnitName = isGroceryMode
-                    ? (rLine.return_unit_type === 'wholesale' && hasWholesaleOption ? meta.wholesaleUnitLabel : meta.baseUnitLabel)
-                    : 'Piece';
+                  const selectedReturnFactor = isPharmacyMode
+                    ? meta.factor
+                    : isGroceryMode && rLine.return_unit_type === 'wholesale' && hasWholesaleOption
+                      ? meta.itemFactor
+                      : 1;
+                  const selectedReturnUnitName = isPharmacyMode
+                    ? meta.unitName
+                    : isGroceryMode
+                      ? (rLine.return_unit_type === 'wholesale' && hasWholesaleOption ? meta.wholesaleUnitLabel : meta.baseUnitLabel)
+                      : 'Piece';
                   const parsedReturnQty = Math.max(0, Number(rLine.return_quantity || 0));
-                  const returnBaseQty = Number((parsedReturnQty * selectedReturnFactor).toFixed(isGroceryMode ? 3 : 0));
+                  const returnBaseQty = Number((parsedReturnQty * selectedReturnFactor).toFixed((isGroceryMode || isPharmacyMode) ? 3 : 0));
                   const baseUnitCost = meta.factor > 0 ? Number(pi.cost_price) / meta.factor : Number(pi.cost_price);
                   const lineReturnValue = Number((returnBaseQty * baseUnitCost).toFixed(2));
                   const maxReturnInSelectedUnit = selectedReturnFactor > 0
-                    ? Number((meta.baseQty / selectedReturnFactor).toFixed(isGroceryMode ? 3 : 0))
+                    ? Number((meta.baseQty / selectedReturnFactor).toFixed((isGroceryMode || isPharmacyMode) ? 3 : 0))
                     : meta.baseQty;
 
                   return (
                     <div key={rLine.purchase_item_id} className="p-4 rounded-2xl bg-background border border-border shadow-sm space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <h4 className="font-bold text-sm text-foreground">{product?.name || 'Unknown Product'}</h4>
+                          <h4 className="font-bold text-sm text-foreground">
+                            {product?.name || (isPharmacyMode ? 'Unknown Medicine' : isDentalMode ? 'Unknown Dental Item' : 'Unknown Product')}
+                          </h4>
                           <p className="text-xs text-muted-foreground">
-                            Purchased Remaining: <strong className="text-foreground">{pi.quantity} {isGroceryMode ? meta.unitName : ''}</strong>
-                            {isGroceryMode && meta.unitType === 'wholesale' && meta.factor > 1 && (
+                            Purchased Remaining: <strong className="text-foreground">{pi.quantity} {(isGroceryMode || isPharmacyMode) ? meta.unitName : ''}</strong>
+                            {(isGroceryMode || isPharmacyMode) && meta.factor > 1 && (
                               <span> ({meta.baseQty} {meta.baseUnitLabel})</span>
                             )}
-                            {' • '}Current Stock: <strong className="text-foreground">{product?.quantity ?? 0} {isGroceryMode ? meta.baseUnitLabel : ''}</strong>
+                            {meta.batchNumber ? ` • Batch: ${meta.batchNumber}` : ''}
+                            {' • '}Current Stock: <strong className="text-foreground">{getCatalogStock(product)} {(isGroceryMode || isPharmacyMode) ? meta.baseUnitLabel : ''}</strong>
                           </p>
                         </div>
                         <div className="text-right">
@@ -823,13 +1144,13 @@ export default function PurchasesPage() {
                         )}
                         <div>
                           <label className="block text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-1">
-                            Return Quantity {isGroceryMode ? `(${selectedReturnUnitName})` : ''} — Max: {maxReturnInSelectedUnit}
+                            Return Quantity {(isGroceryMode || isPharmacyMode) ? `(${selectedReturnUnitName})` : ''} — Max: {maxReturnInSelectedUnit}
                           </label>
                           <input
                             type="number"
                             min="0"
                             max={maxReturnInSelectedUnit}
-                            step={isGroceryMode ? '0.001' : '1'}
+                            step={(isGroceryMode || isPharmacyMode) ? '0.001' : '1'}
                             placeholder="0"
                             value={rLine.return_quantity}
                             onChange={e => {
@@ -845,7 +1166,7 @@ export default function PurchasesPage() {
                       {parsedReturnQty > 0 && (
                         <div className="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs flex flex-wrap items-center justify-between gap-2">
                           <span className="font-semibold text-foreground">
-                            Inventory Reduction: <strong className="text-amber-600 dark:text-amber-400">-{returnBaseQty} {isGroceryMode ? meta.baseUnitLabel : 'Units'}</strong>
+                            Inventory Reduction: <strong className="text-amber-600 dark:text-amber-400">-{returnBaseQty} {(isGroceryMode || isPharmacyMode) ? meta.baseUnitLabel : 'Units'}</strong>
                           </span>
                           <span className="text-muted-foreground">
                             Credit Adjustment: <strong className="text-foreground">{formatCurrency(lineReturnValue)}</strong>
@@ -949,9 +1270,15 @@ export default function PurchasesPage() {
       {/* Add Purchase Modal */}
       {showForm && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="w-full max-w-4xl max-h-[90vh] bg-card rounded-2xl sm:rounded-3xl border border-border shadow-2xl flex flex-col animate-in zoom-in-95 duration-200">
+          <div className={`w-full ${isPharmacyMode ? 'max-w-5xl' : 'max-w-4xl'} max-h-[90vh] bg-card rounded-2xl sm:rounded-3xl border border-border shadow-2xl flex flex-col animate-in zoom-in-95 duration-200`}>
             <div className="flex justify-between items-center px-6 py-5 border-b border-border bg-muted/10 shrink-0">
-              <h3 className="text-xl font-bold text-foreground">Record Purchase</h3>
+              <h3 className="text-xl font-bold text-foreground">
+                {isPharmacyMode
+                  ? 'Record Pharmacy Stock Purchase'
+                  : isDentalMode
+                    ? 'Record Dental Supply Purchase'
+                    : 'Record Purchase'}
+              </h3>
               <button
                 onClick={() => setShowForm(false)}
                 className="w-8 h-8 rounded-full bg-background border border-border flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
@@ -1012,13 +1339,25 @@ export default function PurchasesPage() {
               {/* Line Items */}
               <div className="bg-muted/30 rounded-2xl p-4 border border-border">
                 <div className="flex justify-between items-center mb-4">
-                  <h4 className="font-bold text-foreground">Purchase Items <span className="text-destructive">*</span></h4>
+                  <h4 className="font-bold text-foreground">
+                    {isPharmacyMode
+                      ? 'Medicines & FEFO Batches'
+                      : isDentalMode
+                        ? 'Dental Consumables & Items'
+                        : 'Purchase Items'} <span className="text-destructive">*</span>
+                  </h4>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => {
+                        if (isPharmacyMode) {
+                          const emptyIdx = purchaseItems.findIndex(r => !r.item_id);
+                          setQuickAddTargetRowIndex(emptyIdx >= 0 ? emptyIdx : null);
+                          setShowQuickAddMedicine(true);
+                          return;
+                        }
                         setQuickAddName('');
-                        setQuickAddCategory('');
+                        setQuickAddCategory(isDentalMode ? DENTAL_ITEM_CATEGORIES[0] : '');
                         setQuickAddSubCategory('');
                         setQuickAddBarcode('');
                         setQuickAddCostPrice('');
@@ -1033,22 +1372,204 @@ export default function PurchasesPage() {
                       }}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/10 text-emerald-600 text-xs font-bold hover:bg-emerald-500/20 transition-colors"
                     >
-                      <Plus size={14} /> Quick Add Product
+                      <Plus size={14} />{' '}
+                      {isPharmacyMode
+                        ? 'Quick Add Medicine'
+                        : isDentalMode
+                          ? 'Add Dental Consumable'
+                          : 'Quick Add Product'}
                     </button>
                     <button
                       type="button"
                       onClick={handleAddItem}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary/10 text-primary text-xs font-bold hover:bg-primary/20 transition-colors"
                     >
-                      <PlusCircle size={14} /> Add Item Row
+                      <PlusCircle size={14} />{' '}
+                      {isPharmacyMode
+                        ? 'Add Medicine Row'
+                        : isDentalMode
+                          ? 'Add Dental Item'
+                          : 'Add Item Row'}
                     </button>
                   </div>
                 </div>
 
                 <div className="space-y-3">
                   {purchaseItems.map((item, index) => {
-                    const selectedItem = items.find(i => i.id === item.item_id);
-                    const baseUnitLabel = selectedItem?.base_unit || (isGroceryMode ? 'KG' : 'Piece');
+                    if (isPharmacyMode) {
+                      const selectedMed = storeMedicines.find(m => m.id === item.item_id);
+                      const medUnits = storeMedUnits
+                        .filter(u => u.medicine_id === item.item_id)
+                        .sort((a, b) => (Number(b.multiplier_to_base) || 1) - (Number(a.multiplier_to_base) || 1));
+                      const baseUnitObj = medUnits.find(u => u.is_base_unit);
+                      const selectedUnitObj = medUnits.find(u => u.id === item.unit_id) || medUnits[0];
+                      const activeUnitName = item.unit_name || selectedUnitObj?.unit_name || selectedMed?.dosage_form || 'Unit';
+                      const baseUnitLabel = baseUnitObj?.unit_name || selectedMed?.dosage_form || 'Tablet';
+                      const factor = Math.max(0.001, Number(item.conversion_factor ?? selectedUnitObj?.multiplier_to_base ?? 1));
+                      const addedBaseQty = Number(((Number(item.quantity) || 0) * factor).toFixed(3));
+
+                      return (
+                        <div key={index} className="bg-background p-3.5 rounded-xl border border-border shadow-sm space-y-2.5 overflow-hidden">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(0,2.2fr)_minmax(0,1.25fr)_minmax(0,1.2fr)_minmax(0,1.2fr)_minmax(0,0.8fr)_minmax(0,0.95fr)_auto] gap-2.5 items-end">
+                            <div className="min-w-0 sm:col-span-2 lg:col-span-1">
+                              <label className="block text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-1 truncate">
+                                Medicine (Drug Catalog)
+                              </label>
+                              <SearchableSelect
+                                value={item.item_id}
+                                onChange={val => handleItemChange(index, 'item_id', val)}
+                                options={storeMedicines.map(med => {
+                                  const mUnits = storeMedUnits.filter(u => u.medicine_id === med.id);
+                                  const mStock = getMedicineBaseStock(med.id);
+                                  return {
+                                    value: med.id,
+                                    label: `${med.brand_name}${med.strength ? ` (${med.strength})` : ''}`,
+                                    subLabel: `${med.generic_name}${med.dosage_form ? ` • ${med.dosage_form}` : ''} • Stock: ${formatMultiUnitStock(mStock, mUnits)}`,
+                                    badge: med.barcode ? `Barcode: ${med.barcode}` : med.sku ? `SKU: ${med.sku}` : undefined,
+                                  };
+                                })}
+                                placeholder="Select Medicine"
+                                searchPlaceholder="Search brand, generic name, or barcode..."
+                                triggerClassName="h-10 text-xs sm:text-sm rounded-lg px-2.5"
+                                required
+                              />
+                            </div>
+
+                            <div className="min-w-0">
+                              <label className="block text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-1 truncate">
+                                Unit
+                              </label>
+                              <select
+                                value={item.unit_id || selectedUnitObj?.id || ''}
+                                onChange={e => handleItemChange(index, 'unit_id', e.target.value)}
+                                disabled={!selectedMed || medUnits.length === 0}
+                                className="w-full min-w-0 px-2.5 py-2 h-10 rounded-lg border border-input bg-background text-xs font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 disabled:opacity-50 truncate"
+                              >
+                                {medUnits.length === 0 ? (
+                                  <option value="">{activeUnitName}</option>
+                                ) : (
+                                  medUnits.map(u => (
+                                    <option key={u.id} value={u.id}>
+                                      {u.unit_name} {u.is_base_unit ? '(Base)' : `(×${u.multiplier_to_base} ${baseUnitLabel})`}
+                                    </option>
+                                  ))
+                                )}
+                              </select>
+                            </div>
+
+                            <div className="min-w-0">
+                              <label className="block text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-1 truncate">
+                                Batch Number {status === 'completed' && <span className="text-destructive">*</span>}
+                              </label>
+                              <div className="flex gap-1">
+                                <input
+                                  type="text"
+                                  placeholder="e.g. LOT-2601"
+                                  value={item.batch_number || ''}
+                                  onChange={e => handleItemChange(index, 'batch_number', e.target.value)}
+                                  className="w-full min-w-0 px-2.5 py-2 h-10 rounded-lg border border-input bg-background font-mono text-xs font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20"
+                                  required={status === 'completed'}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const autoLot = `LOT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+                                    handleItemChange(index, 'batch_number', autoLot);
+                                  }}
+                                  className="px-2 h-10 rounded-lg border border-input bg-muted/50 hover:bg-muted text-[10px] font-bold text-muted-foreground hover:text-foreground shrink-0"
+                                  title="Auto-generate Batch Number"
+                                >
+                                  Auto
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="min-w-0">
+                              <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-1 flex items-center gap-1 truncate">
+                                <Calendar size={10} />
+                                <span>Expiry Date {status === 'completed' && <span className="text-destructive">*</span>}</span>
+                              </label>
+                              <input
+                                type="date"
+                                value={item.expiry_date || ''}
+                                onChange={e => handleItemChange(index, 'expiry_date', e.target.value)}
+                                className="w-full min-w-0 px-2.5 py-2 h-10 rounded-lg border border-input bg-background text-xs font-semibold text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20"
+                                required={status === 'completed'}
+                              />
+                            </div>
+
+                            <div className="min-w-0">
+                              <label className="block text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-1 truncate">
+                                Qty ({activeUnitName})
+                              </label>
+                              <input
+                                type="number"
+                                placeholder="Qty"
+                                min="0.001"
+                                step="any"
+                                value={item.quantity || ''}
+                                onChange={e => handleItemChange(index, 'quantity', Number(e.target.value))}
+                                className="w-full min-w-0 px-2.5 py-2 h-10 rounded-lg border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20"
+                                required
+                              />
+                            </div>
+
+                            <div className="min-w-0">
+                              <label className="block text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-1 truncate">
+                                Unit Cost / {activeUnitName}
+                              </label>
+                              <input
+                                type="number"
+                                placeholder="0.00"
+                                min="0"
+                                step="0.01"
+                                value={item.cost_price === 0 ? '' : item.cost_price}
+                                onChange={e => handleItemChange(index, 'cost_price', Number(e.target.value))}
+                                className="w-full min-w-0 px-2.5 py-2 h-10 rounded-lg border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20"
+                                required
+                              />
+                            </div>
+
+                            <div className="flex items-center justify-between sm:justify-end gap-2 h-10 shrink-0 pl-1">
+                              <span className="font-bold text-sm text-foreground whitespace-nowrap">
+                                {formatCurrency(item.quantity * item.cost_price)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveItem(index)}
+                                className="p-2 text-destructive hover:bg-destructive/10 rounded-lg transition-colors shrink-0"
+                                title="Remove item"
+                              >
+                                <Trash2 size={16} />
+                              </button>
+                            </div>
+                          </div>
+
+                          {selectedMed && (
+                            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-3 py-1.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20 text-xs">
+                              <span className="font-semibold text-foreground">
+                                FEFO Stock Added: <strong className="text-emerald-600 dark:text-emerald-400">+{addedBaseQty} {baseUnitLabel}</strong>
+                                {factor > 1 && (
+                                  <span className="text-muted-foreground ml-1.5">
+                                    ({item.quantity || 0} {activeUnitName} × {factor} {baseUnitLabel})
+                                  </span>
+                                )}
+                              </span>
+                              <span className="text-muted-foreground font-medium">
+                                {factor > 0 && (
+                                  <>
+                                    Base Cost: <strong className="text-foreground">{formatCurrency((Number(item.cost_price) || 0) / factor)}</strong> / {baseUnitLabel}
+                                  </>
+                                )}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+
+                    const selectedItem = findCatalogItem(item.item_id);
+                    const baseUnitLabel = selectedItem?.base_unit || (isGroceryMode ? 'KG' : isDentalMode ? 'Unit' : 'Piece');
                     const wholesaleUnitLabel = selectedItem?.wholesale_unit?.trim() || '';
                     const hasWholesaleUnit = isGroceryMode && Boolean(wholesaleUnitLabel);
                     const factor = Math.max(0.001, Number(selectedItem?.conversion_factor) || 1);
@@ -1070,26 +1591,35 @@ export default function PurchasesPage() {
                         >
                           <div className="min-w-0 sm:col-span-2 md:col-span-1">
                             <label className="block text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-1 truncate">
-                              Product
+                              {isDentalMode ? 'Treatment / Dental Item' : 'Product'}
                             </label>
                             <SearchableSelect
                               value={item.item_id}
                               onChange={val => handleItemChange(index, 'item_id', val)}
-                              options={items.filter(i => i.type === 'product').map(i => {
-                                const bUnit = i.base_unit || (isGroceryMode ? 'KG' : 'Piece');
-                                const wUnit = i.wholesale_unit?.trim();
-                                const cFactor = Number(i.conversion_factor || 1);
-                                return {
-                                  value: i.id,
-                                  label: i.name,
-                                  subLabel: isGroceryMode
-                                    ? `Stock: ${i.quantity} ${bUnit}${wUnit && cFactor > 1 ? ` • 1 ${wUnit} = ${cFactor} ${bUnit}` : ''}`
-                                    : `Stock: ${i.quantity}`,
-                                  badge: i.barcode ? `Barcode: ${i.barcode}` : undefined
-                                };
-                              })}
-                              placeholder="Select Inventory Item"
-                              searchPlaceholder="Search item name or barcode..."
+                              options={
+                                isDentalMode
+                                  ? storeDentalItems.map(d => ({
+                                      value: d.id,
+                                      label: d.name,
+                                      subLabel: `Stock: ${Number(d.stock_quantity ?? 0)}${d.category ? ` • ${d.category}` : ''}`,
+                                      badge: d.code ? `Code: ${d.code}` : undefined,
+                                    }))
+                                  : items.filter(i => i.type === 'product').map(i => {
+                                      const bUnit = i.base_unit || (isGroceryMode ? 'KG' : 'Piece');
+                                      const wUnit = i.wholesale_unit?.trim();
+                                      const cFactor = Number(i.conversion_factor || 1);
+                                      return {
+                                        value: i.id,
+                                        label: i.name,
+                                        subLabel: isGroceryMode
+                                          ? `Stock: ${i.quantity} ${bUnit}${wUnit && cFactor > 1 ? ` • 1 ${wUnit} = ${cFactor} ${bUnit}` : ''}`
+                                          : `Stock: ${i.quantity}`,
+                                        badge: i.barcode ? `Barcode: ${i.barcode}` : undefined
+                                      };
+                                    })
+                              }
+                              placeholder={isDentalMode ? 'Select Dental Consumable / Item' : 'Select Inventory Item'}
+                              searchPlaceholder={isDentalMode ? 'Search dental item name or code...' : 'Search item name or barcode...'}
                               triggerClassName="h-10 text-xs sm:text-sm rounded-lg px-2.5"
                               required
                             />
@@ -1135,7 +1665,7 @@ export default function PurchasesPage() {
 
                           <div className="min-w-0">
                             <label className="block text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-1 truncate">
-                              {isGroceryMode && activeUnitLabel ? `Cost / ${activeUnitLabel}` : 'Cost Price'}
+                              {isGroceryMode && activeUnitLabel ? `Cost / ${activeUnitLabel}` : isDentalMode ? 'Unit Cost' : 'Cost Price'}
                             </label>
                             <input
                               type="number"
@@ -1151,7 +1681,7 @@ export default function PurchasesPage() {
 
                           <div className="min-w-0">
                             <label className="block text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-1 truncate">
-                              {isGroceryMode && activeUnitLabel ? `Sell / ${activeUnitLabel}` : 'Sell Price'}
+                              {isGroceryMode && activeUnitLabel ? `Sell / ${activeUnitLabel}` : isDentalMode ? 'Selling Price' : 'Sell Price'}
                             </label>
                             <input
                               type="number"
@@ -1201,7 +1731,11 @@ export default function PurchasesPage() {
                   })}
                   {purchaseItems.length === 0 && (
                     <div className="text-center py-6 text-sm font-medium text-muted-foreground border-2 border-dashed border-border rounded-xl">
-                      No items added yet. Click "Add Item" to begin.
+                      {isPharmacyMode
+                        ? 'No medicines added yet. Click "Add Medicine Row" or "Quick Add Medicine" to begin.'
+                        : isDentalMode
+                          ? 'No dental consumables added yet. Click "Add Dental Item" to begin.'
+                          : 'No items added yet. Click "Add Item" to begin.'}
                     </div>
                   )}
                 </div>
@@ -1312,12 +1846,14 @@ export default function PurchasesPage() {
         </div>
       )}
 
-      {/* Quick Add Product Modal */}
+      {/* Quick Add Product / Dental Consumable Modal */}
       {showQuickAddProduct && (
         <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
           <div className="w-full max-w-md max-h-[90vh] bg-card rounded-2xl sm:rounded-3xl border border-border shadow-2xl flex flex-col animate-in zoom-in-95 duration-200">
             <div className="flex justify-between items-center px-6 py-5 border-b border-border bg-muted/10 shrink-0">
-              <h3 className="text-xl font-bold text-foreground">Quick Add Product</h3>
+              <h3 className="text-xl font-bold text-foreground">
+                {isDentalMode ? 'Add Dental Consumable' : 'Quick Add Product'}
+              </h3>
               <button
                 onClick={() => setShowQuickAddProduct(false)}
                 className="w-8 h-8 rounded-full bg-background border border-border flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
@@ -1327,15 +1863,29 @@ export default function PurchasesPage() {
             </div>
             <form onSubmit={handleQuickAddProduct} className="p-6 space-y-4 overflow-y-auto flex-1">
               <div>
-                <label className="block text-xs font-bold text-muted-foreground capitalize tracking-wider mb-2">Item Name <span className="text-destructive">*</span></label>
-                <input
-                  type="text"
-                  value={quickAddName}
-                  onChange={e => setQuickAddName(e.target.value)}
-                  placeholder="Enter item name"
-                  className="w-full px-4 py-2 h-11 rounded-xl border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-sm transition-all"
-                  required
-                />
+                <label className="block text-xs font-bold text-muted-foreground capitalize tracking-wider mb-2">
+                  {isDentalMode ? 'Dental Consumable / Item Name' : 'Item Name'} <span className="text-destructive">*</span>
+                </label>
+                {isDentalMode ? (
+                  <input
+                    type="text"
+                    value={quickAddName}
+                    onChange={e => setQuickAddName(e.target.value)}
+                    placeholder="e.g. Composite Resin A2, Lidocaine, Gloves"
+                    className="w-full px-4 py-2 h-11 rounded-xl border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-sm transition-all"
+                    required
+                  />
+                ) : (
+                  <ItemNameTypeaheadInput
+                    value={quickAddName}
+                    onChange={setQuickAddName}
+                    items={storeItems}
+                    categories={storeCategories}
+                    placeholder="Enter item name"
+                    dropdownZIndexClass="z-[70]"
+                    required
+                  />
+                )}
               </div>
 
               <div>
@@ -1344,15 +1894,15 @@ export default function PurchasesPage() {
                   value={quickAddCategory}
                   onChange={val => { setQuickAddCategory(val); setQuickAddSubCategory(''); }}
                   options={allCategoryNames}
-                  placeholder="Select Category (Optional)"
+                  placeholder={isDentalMode ? 'Select Dental Category (Optional)' : 'Select Category (Optional)'}
                   searchPlaceholder="Search category..."
                   clearLabel="No Category"
                   allowClear
                 />
               </div>
 
-              {/* Sub-Category dynamic rendering */}
-              {(() => {
+              {/* Sub-Category dynamic rendering (Retail / Grocery only) */}
+              {!isDentalMode && (() => {
                 const selectedCatObj = storeCategories.find(c => c.name === quickAddCategory && !c.parent_id);
                 if (!selectedCatObj) return null;
                 const availableSubcategories = storeCategories.filter(c => c.parent_id === selectedCatObj.id);
@@ -1375,12 +1925,14 @@ export default function PurchasesPage() {
               })()}
 
               <div>
-                <label className="block text-xs font-bold text-muted-foreground capitalize tracking-wider mb-2">Barcode</label>
+                <label className="block text-xs font-bold text-muted-foreground capitalize tracking-wider mb-2">
+                  {isDentalMode ? 'Item Code / SKU' : 'Barcode'}
+                </label>
                 <div className="relative flex gap-2">
                   <input
                     value={quickAddBarcode}
                     onChange={e => setQuickAddBarcode(e.target.value)}
-                    placeholder="Optional barcode"
+                    placeholder={isDentalMode ? 'Optional item code (auto-generated if blank)' : 'Optional barcode'}
                     className="flex-1 px-4 py-2 h-11 rounded-xl border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-sm transition-all"
                   />
                   <button
@@ -1396,7 +1948,10 @@ export default function PurchasesPage() {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-muted-foreground capitalize tracking-wider mb-2">
-                    Cost Price {isGroceryMode && quickAddBaseUnit ? `(per ${quickAddBaseUnit})` : ''} <span className="text-destructive">*</span>
+                    {isDentalMode
+                      ? 'Unit Cost'
+                      : `Cost Price ${isGroceryMode && quickAddBaseUnit ? `(per ${quickAddBaseUnit})` : ''}`}{' '}
+                    <span className="text-destructive">*</span>
                   </label>
                   <input
                     type="number"
@@ -1410,7 +1965,12 @@ export default function PurchasesPage() {
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-muted-foreground capitalize tracking-wider mb-2">
-                    {isGroceryMode ? `Retail Price (per ${quickAddBaseUnit || 'Base Unit'})` : 'Sell Price'} <span className="text-destructive">*</span>
+                    {isGroceryMode
+                      ? `Retail Price (per ${quickAddBaseUnit || 'Base Unit'})`
+                      : isDentalMode
+                        ? 'Selling Price'
+                        : 'Sell Price'}{' '}
+                    <span className="text-destructive">*</span>
                   </label>
                   <input
                     type="number"
@@ -1511,11 +2071,16 @@ export default function PurchasesPage() {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-muted-foreground capitalize tracking-wider mb-2">
-                    {isGroceryMode ? `Purchase Qty (in ${quickAddBaseUnit || 'Base Unit'})` : 'Initial Quantity'} <span className="text-destructive">*</span>
+                    {isGroceryMode
+                      ? `Purchase Qty (in ${quickAddBaseUnit || 'Base Unit'})`
+                      : isDentalMode
+                        ? 'Purchase Quantity'
+                        : 'Initial Quantity'}{' '}
+                    <span className="text-destructive">*</span>
                   </label>
                   <input
                     type="number"
-                    step={isGroceryMode && quickAddAllowDecimalQty ? '0.001' : '1'}
+                    step={isGroceryMode && quickAddAllowDecimalQty ? '0.001' : isDentalMode ? '0.01' : '1'}
                     value={quickAddInitialQuantity}
                     onChange={e => setQuickAddInitialQuantity(e.target.value)}
                     placeholder="0"
@@ -1525,11 +2090,13 @@ export default function PurchasesPage() {
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-muted-foreground capitalize tracking-wider mb-2">
-                    Low Stock Alert {isGroceryMode && quickAddBaseUnit ? `(${quickAddBaseUnit})` : ''}
+                    {isDentalMode
+                      ? 'Reorder Alert Level'
+                      : `Low Stock Alert ${isGroceryMode && quickAddBaseUnit ? `(${quickAddBaseUnit})` : ''}`}
                   </label>
                   <input
                     type="number"
-                    step={isGroceryMode && quickAddAllowDecimalQty ? '0.001' : '1'}
+                    step={isGroceryMode && quickAddAllowDecimalQty ? '0.001' : isDentalMode ? '0.01' : '1'}
                     value={quickAddLowStock}
                     onChange={e => setQuickAddLowStock(e.target.value)}
                     placeholder="5"
@@ -1556,6 +2123,18 @@ export default function PurchasesPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {isPharmacyMode && currentStore?.id && (
+        <QuickAddMedicineModal
+          open={showQuickAddMedicine}
+          storeId={currentStore.id}
+          onClose={() => {
+            setShowQuickAddMedicine(false);
+            setQuickAddTargetRowIndex(null);
+          }}
+          onSuccess={handleQuickAddMedicineSuccess}
+        />
       )}
 
       {showScanner && (

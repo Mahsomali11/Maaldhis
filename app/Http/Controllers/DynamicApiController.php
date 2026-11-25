@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use App\Support\PerformanceCache;
+use App\Support\StoreAccessHelper;
+use App\Support\ValidationHelper;
 
 class DynamicApiController extends Controller
 {
@@ -12,6 +14,11 @@ class DynamicApiController extends Controller
     {
         if ($table === 'system_settings') {
             PerformanceCache::forgetSystemBranding();
+            return;
+        }
+
+        if ($table === 'business_models') {
+            PerformanceCache::forgetBusinessModels();
             return;
         }
 
@@ -94,13 +101,64 @@ class DynamicApiController extends Controller
 
     protected function normalizeItemPayload(array $body, bool $isCreate = false): array
     {
+        unset($body['is_service']);
+
+        if (array_key_exists('name', $body) && $body['name'] !== null) {
+            $body['name'] = trim((string) $body['name']);
+        }
+
+        foreach (['barcode', 'category', 'sub_category_id', 'image_path', 'wholesale_unit', 'item_code'] as $nullableStrField) {
+            if (array_key_exists($nullableStrField, $body)) {
+                $trimmed = trim((string) ($body[$nullableStrField] ?? ''));
+                $body[$nullableStrField] = $trimmed === '' ? null : $trimmed;
+            }
+        }
+
         if (isset($body['retail_price']) && (!isset($body['sell_price']) || $body['sell_price'] === '' || $body['sell_price'] === null)) {
             $body['sell_price'] = $body['retail_price'];
         } elseif (isset($body['sell_price']) && (!isset($body['retail_price']) || $body['retail_price'] === '' || $body['retail_price'] === null)) {
             $body['retail_price'] = $body['sell_price'];
         }
 
+        $numericDefaults = [
+            'cost_price' => 0.0,
+            'sell_price' => 0.0,
+            'retail_price' => 0.0,
+            'quantity' => 0.0,
+            'low_stock_threshold' => 5.0,
+            'conversion_factor' => 1.0,
+        ];
+
+        foreach ($numericDefaults as $numField => $defaultValue) {
+            if (array_key_exists($numField, $body)) {
+                $rawVal = $body[$numField];
+                if ($rawVal === '' || $rawVal === null) {
+                    $body[$numField] = $defaultValue;
+                } elseif (is_numeric($rawVal)) {
+                    $numVal = (float) $rawVal;
+                    $body[$numField] = $numField === 'conversion_factor' && $numVal <= 0 ? 1.0 : $numVal;
+                } else {
+                    throw new \InvalidArgumentException("Invalid numeric value for {$numField}.");
+                }
+            } elseif ($isCreate) {
+                $body[$numField] = $defaultValue;
+            }
+        }
+
+        if (array_key_exists('wholesale_price', $body)) {
+            $wp = $body['wholesale_price'];
+            if ($wp === '' || $wp === null) {
+                $body['wholesale_price'] = null;
+            } elseif (is_numeric($wp)) {
+                $body['wholesale_price'] = (float) $wp;
+            } else {
+                throw new \InvalidArgumentException('Invalid numeric value for wholesale_price.');
+            }
+        }
+
         if ($isCreate) {
+            $body['type'] = !empty($body['type']) ? trim((string) $body['type']) : 'product';
+            $body['is_active'] = isset($body['is_active']) ? (bool) $body['is_active'] : true;
             $body['allow_decimal_qty'] = isset($body['allow_decimal_qty']) ? (bool) $body['allow_decimal_qty'] : false;
             $body['base_unit'] = !empty($body['base_unit']) ? trim((string) $body['base_unit']) : 'Piece';
             $body['wholesale_unit'] = !empty($body['wholesale_unit']) ? trim((string) $body['wholesale_unit']) : null;
@@ -136,14 +194,21 @@ class DynamicApiController extends Controller
         // Special cases
         if ($table === 'returns') return '\\App\\Models\\ReturnModel';
         if ($table === 'profiles') return '\\App\\Models\\User'; // Use users table for profiles
-        if ($table === 'license_extension_logs') return '\\App\\Models\\LicenseExtension';
+        if ($table === 'license_extension_logs') return '\\App\\Models\\LicenseExtensionLog';
         if (in_array($table, ['patients', 'dental_patients'], true)) return '\\App\\Models\\Patient';
         if (in_array($table, ['appointments', 'dental_appointments'], true)) return '\\App\\Models\\Appointment';
         if ($table === 'dental_charts') return '\\App\\Models\\DentalChart';
         if (in_array($table, ['treatments', 'dental_treatments'], true)) return '\\App\\Models\\Treatment';
         if (in_array($table, ['doctors', 'dental_doctors'], true)) return '\\App\\Models\\Doctor';
         if (in_array($table, ['dental_services', 'services'], true)) return '\\App\\Models\\DentalService';
-        if (in_array($table, ['dental_items'], true)) return '\\App\\Models\\DentalItem';
+        if (in_array($table, ['dental_items', 'dental_catalog_items'], true)) return '\\App\\Models\\DentalItem';
+        if (in_array($table, ['pharmacy_medicines', 'pharmacy_drugs', 'medicines', 'drugs'], true)) return '\\App\\Models\\PharmacyMedicine';
+        if (in_array($table, ['pharmacy_units'], true)) return '\\App\\Models\\PharmacyUnit';
+        if (in_array($table, ['pharmacy_batches', 'batches'], true)) return '\\App\\Models\\PharmacyBatch';
+        if ($table === 'prescriptions') return '\\App\\Models\\Prescription';
+        if ($table === 'prescription_items') return '\\App\\Models\\PrescriptionItem';
+        if ($table === 'pharmacy_sales') return '\\App\\Models\\PharmacySale';
+        if ($table === 'pharmacy_sale_items') return '\\App\\Models\\PharmacySaleItem';
         
         $modelName = Str::studly(Str::singular($table));
         $class = '\\App\\Models\\' . $modelName;
@@ -179,6 +244,10 @@ class DynamicApiController extends Controller
         }
 
         $selectParam = $request->query('select', '*');
+
+        if ($table === 'items' && (!$selectParam || $selectParam === '*')) {
+            $query->with(['subCategory:id,store_id,name,parent_id']);
+        }
         
         // Handle relations in select e.g. "*, profiles!stores_owner_user_id_fkey(email, full_name)"
         if ($selectParam && $selectParam !== '*') {
@@ -328,12 +397,8 @@ class DynamicApiController extends Controller
         $user = $request->user() ?? auth()->user();
         $access = $user ? PerformanceCache::getUserAccessContext((string) $user->id, $user->email ?? null) : ['is_admin' => false];
 
-        if (in_array($table, ['admin_roles', 'plans', 'system_settings', 'license_extensions', 'license_extension_logs'], true) && empty($access['is_admin'])) {
+        if (in_array($table, ['admin_roles', 'plans', 'system_settings', 'license_extensions', 'license_extension_logs', 'business_models'], true) && empty($access['is_admin'])) {
             return response()->json(['error' => 'Forbidden: Super Admin access required.'], 403);
-        }
-
-        if ($table === 'license_extension_logs') {
-            return response()->json(['success' => true], 201);
         }
 
         $class = $this->getModelClass($table);
@@ -344,15 +409,49 @@ class DynamicApiController extends Controller
             $body = $request->post();
         }
 
-        if ($table === 'items') {
-            $body = $this->normalizeItemPayload($body, false);
-        } elseif ($table === 'stores' && array_key_exists('business_type', $body)) {
-            $body['business_type'] = in_array($body['business_type'], ['standard_retail', 'grocery_bulk', 'dental_clinic'], true)
-                ? $body['business_type']
-                : 'standard_retail';
+        if (!isset($body[0]) && $table === 'stores' && array_key_exists('business_type', $body)) {
+            $resolvedModel = PerformanceCache::resolveActiveBusinessModel(is_string($body['business_type']) ? $body['business_type'] : null, true);
+            $body['business_type'] = $resolvedModel['slug'] ?? 'standard_retail';
+            if ($body['business_type'] === 'pharmacy' || !empty($resolvedModel['has_pharmacy_module'])) {
+                $body['has_pharmacy_module'] = true;
+            }
         }
 
         if (is_array($body) && isset($body[0]) && is_array($body[0])) {
+            if ($table === 'items') {
+                $storeId = trim((string) ($body[0]['store_id'] ?? $request->query('store_id') ?? ''));
+                if ($storeId === '') {
+                    return response()->json(['error' => 'store_id is required for bulk items import.'], 422);
+                }
+
+                if ($user && empty($access['is_admin'])) {
+                    $isOwner = in_array($storeId, $access['owned_store_ids'] ?? [], true)
+                        || \App\Models\Store::where('id', $storeId)->where('owner_user_id', $user->id)->exists();
+                    $isStaff = !empty($access['staff_roles_by_store'][$storeId])
+                        || \App\Models\StaffAccount::where('store_id', $storeId)
+                            ->where('is_active', true)
+                            ->where(function ($q) use ($user) {
+                                $q->where('user_id', $user->id)->orWhere('email', $user->email);
+                            })
+                            ->exists();
+
+                    if (!$isOwner && !$isStaff) {
+                        return response()->json(['error' => 'Forbidden: You do not have access to this store'], 403);
+                    }
+                }
+
+                try {
+                    $importedItems = \App\Services\InventoryImportService::importBulk($storeId, $body);
+                    $this->invalidateTableCache($table, ['store_id' => $storeId], $request);
+                    return response()->json($importedItems, 201);
+                } catch (\InvalidArgumentException $e) {
+                    return response()->json(['error' => $e->getMessage()], 422);
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::error("DynamicAPI Items Bulk Import Error: " . $e->getMessage());
+                    return response()->json(['error' => $e->getMessage()], 500);
+                }
+            }
+
             // Check for rapid duplicate bulk insert (e.g. sale_items for the same sale)
             if ($table === 'sale_items' && isset($body[0]['sale_id'])) {
                 $existingCount = \Illuminate\Support\Facades\DB::table('sale_items')->where('sale_id', $body[0]['sale_id'])->count();
@@ -365,7 +464,18 @@ class DynamicApiController extends Controller
             // Bulk insert (array of objects)
             $data = $body;
             $now = now()->format('Y-m-d H:i:s');
+            $batchStoreCodes = [];
             foreach ($data as &$item) {
+                if ($table === 'stores') {
+                    $candidate = trim((string) ($item['store_code'] ?? ''));
+                    if ($candidate === '' || isset($batchStoreCodes[$candidate]) || \App\Models\Store::where('store_code', $candidate)->exists()) {
+                        do {
+                            $candidate = \App\Models\Store::generateUniqueStoreCode();
+                        } while (isset($batchStoreCodes[$candidate]));
+                    }
+                    $item['store_code'] = $candidate;
+                    $batchStoreCodes[$candidate] = true;
+                }
                 if (!isset($item['id']) || empty($item['id'])) {
                     $item['id'] = (string) Str::uuid();
                 }
@@ -390,6 +500,19 @@ class DynamicApiController extends Controller
             }
             try {
                 $class::insert($data);
+                if ($table === 'sale_items') {
+                    $saleIds = array_values(array_unique(array_filter(array_column($data, 'sale_id'))));
+                    $accounting = app(\App\Services\AccountingService::class);
+                    foreach ($saleIds as $saleId) {
+                        $accounting->postSaleCogsJournal((string) $saleId, $user?->id ? (string) $user->id : null);
+                    }
+                } elseif ($table === 'pharmacy_sale_items') {
+                    $psIds = array_values(array_unique(array_filter(array_column($data, 'pharmacy_sale_id'))));
+                    $accounting = app(\App\Services\AccountingService::class);
+                    foreach ($psIds as $psId) {
+                        $accounting->postPharmacySaleCogsJournal((string) $psId, $user?->id ? (string) $user->id : null);
+                    }
+                }
                 return response()->json($data, 201);
             } catch (\Exception $e) {
                 \Illuminate\Support\Facades\Log::error("DynamicAPI Bulk Insert Error: " . $e->getMessage());
@@ -410,7 +533,20 @@ class DynamicApiController extends Controller
         }
 
         if ($table === 'payments' && isset($body['store_id'], $body['amount'])) {
-            $paymentQuery = \App\Models\Payment::where('store_id', $body['store_id'])
+            $incomingType = $body['payment_type'] ?? $body['type'] ?? '';
+            if (!empty($body['reference']) && $incomingType === 'pharmacy_sale') {
+                $existingPharmPayment = \App\Models\Payment::withoutGlobalScopes()
+                    ->where('store_id', $body['store_id'])
+                    ->where('payment_type', 'pharmacy_sale')
+                    ->where('reference', $body['reference'])
+                    ->first();
+                if ($existingPharmPayment) {
+                    return response()->json($existingPharmPayment, 201);
+                }
+            }
+
+            $paymentQuery = \App\Models\Payment::withoutGlobalScopes()
+                ->where('store_id', $body['store_id'])
                 ->where('amount', $body['amount'])
                 ->where('created_at', '>=', now()->subSeconds(2));
             if (!empty($body['sale_id'])) {
@@ -418,6 +554,9 @@ class DynamicApiController extends Controller
             }
             if (!empty($body['customer_id'])) {
                 $paymentQuery->where('customer_id', $body['customer_id']);
+            }
+            if (!empty($body['reference'])) {
+                $paymentQuery->where('reference', $body['reference']);
             }
             $recentPayment = $paymentQuery->first();
             if ($recentPayment) {
@@ -493,9 +632,74 @@ class DynamicApiController extends Controller
             }
         }
         if ($table === 'items') {
-            $body = $this->normalizeItemPayload($body, true);
-        } elseif ($table === 'stores' && empty($body['business_type'])) {
-            $body['business_type'] = 'standard_retail';
+            $resolvedStoreId = trim((string) ($body['store_id'] ?? ''));
+            if ($resolvedStoreId === '') {
+                $resolvedStoreId = (string) ($request->attributes->get('resolved_store_id')
+                    ?? StoreAccessHelper::resolveActiveStore($request, $user, $access)?->id
+                    ?? '');
+            }
+            if ($resolvedStoreId === '') {
+                return response()->json([
+                    'error' => 'Store context is missing. Please select an active store before adding items.',
+                    'message' => 'Store context is missing. Please select an active store before adding items.',
+                ], 422);
+            }
+            $body['store_id'] = $resolvedStoreId;
+
+            if (trim((string) ($body['name'] ?? '')) === '') {
+                return response()->json([
+                    'error' => 'Item name is required.',
+                    'message' => 'Item name is required.',
+                ], 422);
+            }
+
+            try {
+                $body = $this->normalizeItemPayload($body, true);
+            } catch (\InvalidArgumentException $e) {
+                return response()->json(['error' => $e->getMessage(), 'message' => $e->getMessage()], 422);
+            }
+
+            if (empty($body['item_code'])) {
+                $count = \App\Models\Item::where('store_id', $resolvedStoreId)->count();
+                $body['item_code'] = '#' . str_pad((string) ($count + 1), 3, '0', STR_PAD_LEFT);
+            }
+        } elseif ($table === 'staff_accounts') {
+            if (array_key_exists('email', $body)) {
+                $normalizedEmail = ValidationHelper::normalizeEmail((string) ($body['email'] ?? ''));
+                if ($normalizedEmail === '' || !ValidationHelper::isValidEmail($normalizedEmail)) {
+                    return response()->json([
+                        'error' => 'Please enter a valid email address (e.g. name@example.com).',
+                        'message' => 'Please enter a valid email address (e.g. name@example.com).',
+                    ], 422);
+                }
+                $body['email'] = $normalizedEmail;
+            }
+        } elseif ($table === 'stores') {
+            $rawType = $body['business_type'] ?? $body['businessType'] ?? null;
+            if (!$rawType && (!empty($body['has_pharmacy_module']) || (isset($body['store_name']) && preg_match('/pharmacy|dispensary/i', (string) $body['store_name'])))) {
+                $rawType = 'pharmacy';
+            }
+            $resolvedModel = PerformanceCache::resolveActiveBusinessModel(is_string($rawType) ? $rawType : null, true);
+            $body['business_type'] = $resolvedModel['slug'] ?? 'standard_retail';
+            if ($body['business_type'] === 'pharmacy' || !empty($resolvedModel['has_pharmacy_module'])) {
+                $body['has_pharmacy_module'] = true;
+            }
+        } elseif ($table === 'pharmacy_sales') {
+            if (empty($body['payment_account_id']) && !empty($body['store_id'])) {
+                $body['payment_account_id'] = \App\Services\PharmacySaleService::resolvePaymentAccountId(
+                    (string) $body['store_id'],
+                    null,
+                    $body['payment_method'] ?? 'cash'
+                );
+            }
+        } elseif ($table === 'sales') {
+            if (empty($body['payment_account_id']) && !empty($body['store_id']) && ((float) ($body['paid_amount'] ?? 0) > 0)) {
+                $body['payment_account_id'] = \App\Services\PharmacySaleService::resolvePaymentAccountId(
+                    (string) $body['store_id'],
+                    null,
+                    $body['sale_type'] ?? 'cash'
+                );
+            }
         } elseif ($table === 'payments') {
             if (isset($body['type']) && !isset($body['payment_type'])) {
                 $body['payment_type'] = $body['type'];
@@ -510,6 +714,16 @@ class DynamicApiController extends Controller
             if (empty($body['created_by'])) {
                 $body['created_by'] = $user?->id ?? \Illuminate\Support\Facades\DB::table('users')->value('id');
             }
+            if (empty($body['payment_account_id']) && !empty($body['store_id'])) {
+                $body['payment_account_id'] = \App\Services\PharmacySaleService::resolvePaymentAccountId(
+                    (string) $body['store_id'],
+                    null,
+                    $body['method'] ?? 'cash'
+                );
+            }
+            if (!empty($body['method'])) {
+                $body['method'] = \App\Services\PharmacySaleService::normalizePaymentMethod($body['method']);
+            }
             // Strip any extraneous fields (such as 'notes' or 'type') not present in the payments table schema
             $validPaymentCols = [
                 'id', 'store_id', 'sale_id', 'customer_id', 'supplier_id',
@@ -521,6 +735,29 @@ class DynamicApiController extends Controller
 
         try {
             $record = $class::create($body);
+            $accounting = app(\App\Services\AccountingService::class);
+            $actorId = $user?->id ? (string) $user->id : null;
+
+            if ($table === 'items' && $record instanceof \App\Models\Item) {
+                $record->load(['subCategory:id,store_id,name,parent_id']);
+            } elseif ($table === 'sales' && $record instanceof \App\Models\Sale) {
+                $accounting->postSaleJournal($record, $actorId);
+            } elseif ($table === 'sale_items' && $record instanceof \App\Models\SaleItem) {
+                $accounting->postSaleCogsJournal((string) $record->sale_id, $actorId);
+            } elseif ($table === 'pharmacy_sales' && $record instanceof \App\Models\PharmacySale) {
+                \App\Services\PharmacySaleService::syncSaleToPaymentLedger($record, $user?->id);
+                $accounting->postPharmacySaleJournal($record, $actorId);
+                $accounting->postPharmacySaleCogsJournal((string) $record->id, $actorId);
+                $record->refresh();
+            } elseif ($table === 'pharmacy_sale_items' && $record instanceof \App\Models\PharmacySaleItem) {
+                $accounting->postPharmacySaleCogsJournal((string) $record->pharmacy_sale_id, $actorId);
+            } elseif ($table === 'treatments' && $record instanceof \App\Models\Treatment) {
+                $accounting->postTreatmentJournal($record, $actorId);
+            } elseif ($table === 'payments' && $record instanceof \App\Models\Payment) {
+                $accounting->postPaymentJournal($record, $actorId);
+            } elseif ($table === 'expenses' && $record instanceof \App\Models\Expense) {
+                $accounting->postExpenseJournal($record, $actorId);
+            }
             $this->invalidateTableCache($table, $body, $request);
             return response()->json($record, 201);
         } catch (\Exception $e) {
@@ -540,7 +777,7 @@ class DynamicApiController extends Controller
         $user = $request->user() ?? auth()->user();
         $access = $user ? PerformanceCache::getUserAccessContext((string) $user->id, $user->email ?? null) : ['is_admin' => false, 'is_owner' => false];
 
-        if (in_array($table, ['admin_roles', 'plans', 'licenses', 'system_settings', 'platform_payments'], true) && empty($access['is_admin'])) {
+        if (in_array($table, ['admin_roles', 'plans', 'licenses', 'system_settings', 'platform_payments', 'business_models'], true) && empty($access['is_admin'])) {
             return response()->json(['error' => 'Forbidden: Super Admin access required.'], 403);
         }
 
@@ -564,11 +801,50 @@ class DynamicApiController extends Controller
         }
 
         if ($table === 'items') {
-            $body = $this->normalizeItemPayload($body, false);
-        } elseif ($table === 'stores' && array_key_exists('business_type', $body)) {
-            $body['business_type'] = in_array($body['business_type'], ['standard_retail', 'grocery_bulk', 'dental_clinic'], true)
-                ? $body['business_type']
-                : 'standard_retail';
+            try {
+                $body = $this->normalizeItemPayload($body, false);
+            } catch (\InvalidArgumentException $e) {
+                return response()->json(['error' => $e->getMessage(), 'message' => $e->getMessage()], 422);
+            }
+            if (array_key_exists('name', $body) && trim((string) $body['name']) === '') {
+                return response()->json([
+                    'error' => 'Item name is required.',
+                    'message' => 'Item name is required.',
+                ], 422);
+            }
+        } elseif ($table === 'staff_accounts') {
+            if (array_key_exists('email', $body)) {
+                $normalizedEmail = ValidationHelper::normalizeEmail((string) ($body['email'] ?? ''));
+                if ($normalizedEmail === '' || !ValidationHelper::isValidEmail($normalizedEmail)) {
+                    return response()->json([
+                        'error' => 'Please enter a valid email address (e.g. name@example.com).',
+                        'message' => 'Please enter a valid email address (e.g. name@example.com).',
+                    ], 422);
+                }
+                $body['email'] = $normalizedEmail;
+            }
+        } elseif ($table === 'stores') {
+            $access = $user ? PerformanceCache::getUserAccessContext((string) $user->id, $user->email ?? null) : ['is_admin' => false];
+            $isAdmin = !empty($access['is_admin']);
+
+            if (array_key_exists('store_code', $body) && trim((string) ($body['store_code'] ?? '')) === '') {
+                unset($body['store_code']);
+            }
+
+            // Immutable business_type: cannot be modified after store creation by normal owners
+            // Super Admins in Admin Stores Management CAN manage business_type
+            if (!$isAdmin) {
+                unset($body['business_type']);
+                unset($body['has_pharmacy_module']);
+            } else if (isset($body['business_type'])) {
+                $allSlugs = array_column(PerformanceCache::getAllBusinessModels(), null, 'slug');
+                $candidateSlug = strtolower(trim((string) $body['business_type']));
+                $matched = $allSlugs[$candidateSlug] ?? null;
+                $body['business_type'] = $matched ? $matched['slug'] : 'standard_retail';
+                if ($body['business_type'] === 'pharmacy' || !empty($matched['has_pharmacy_module'])) {
+                    $body['has_pharmacy_module'] = true;
+                }
+            }
         }
 
         if ($id) {
@@ -605,13 +881,22 @@ class DynamicApiController extends Controller
 
             if ($table === 'staff_accounts') {
                 $updatedStaff = $record->fresh();
+                if (!empty($updatedStaff->user_id)) {
+                    PerformanceCache::forgetUserAccessContext((string) $updatedStaff->user_id);
+                }
                 $store = \App\Models\Store::find($updatedStaff->store_id);
-                if ($store && $store->business_type === 'dental_clinic') {
+                $isDental = $store && in_array($store->business_type, ['dental_clinic', 'dental'], true);
+                $isPharmacy = $store && ($store->business_type === 'pharmacy' || (!empty($store->has_pharmacy_module) && !$isDental));
+
+                if ($isDental || $isPharmacy) {
                     $linkedDoctor = \App\Models\Doctor::where('staff_account_id', $updatedStaff->id)
-                        ->orWhere('email', $updatedStaff->email)
+                        ->orWhere(function ($q) use ($updatedStaff, $store) {
+                            $q->where('store_id', $store->id)->where('email', $updatedStaff->email);
+                        })
                         ->first();
 
-                    if (in_array($updatedStaff->role, ['dentist', 'dental_doctor'], true)) {
+                    $doctorRoles = $isDental ? ['dentist', 'dental_doctor'] : ['doctor', 'resident_doctor'];
+                    if (in_array($updatedStaff->role, $doctorRoles, true)) {
                         if ($linkedDoctor) {
                             $linkedDoctor->update([
                                 'name' => $updatedStaff->full_name,
@@ -626,7 +911,7 @@ class DynamicApiController extends Controller
                                 'staff_account_id' => $updatedStaff->id,
                                 'user_id' => $updatedStaff->user_id,
                                 'name' => $updatedStaff->full_name,
-                                'specialization' => 'General Dentist',
+                                'specialization' => $isPharmacy ? 'General Physician' : 'General Dentist',
                                 'phone' => $updatedStaff->phone ?? '',
                                 'email' => $updatedStaff->email,
                                 'working_hours' => 'Mon - Sat: 09:00 AM - 05:00 PM',
@@ -722,7 +1007,25 @@ class DynamicApiController extends Controller
                     }
                 }
             } else {
+                $affectedRows = $table === 'pharmacy_sales' || $table === 'staff_accounts'
+                    ? (clone $query)->get()
+                    : collect();
                 $query->update($body);
+
+                if ($table === 'pharmacy_sales' && $affectedRows->isNotEmpty()) {
+                    foreach ($affectedRows as $ps) {
+                        $freshSale = $ps->fresh();
+                        if ($freshSale) {
+                            \App\Services\PharmacySaleService::syncSaleToPaymentLedger($freshSale, $user?->id);
+                        }
+                    }
+                } elseif ($table === 'staff_accounts' && $affectedRows->isNotEmpty()) {
+                    foreach ($affectedRows as $st) {
+                        if (!empty($st->user_id)) {
+                            PerformanceCache::forgetUserAccessContext((string) $st->user_id);
+                        }
+                    }
+                }
             }
             
             if ($table === 'plans' && isset($body['features'])) {
@@ -750,6 +1053,13 @@ class DynamicApiController extends Controller
 
     public function destroy(Request $request, $table, $id = null)
     {
+        $user = $request->user() ?? auth()->user();
+        $access = $user ? PerformanceCache::getUserAccessContext((string) $user->id, $user->email ?? null) : ['is_admin' => false, 'is_owner' => false];
+
+        if (in_array($table, ['admin_roles', 'plans', 'system_settings', 'license_extensions', 'license_extension_logs', 'business_models'], true) && empty($access['is_admin'])) {
+            return response()->json(['error' => 'Forbidden: Super Admin access required.'], 403);
+        }
+
         $class = $this->getModelClass($table);
 
         if ($table === 'licenses') {
@@ -793,7 +1103,12 @@ class DynamicApiController extends Controller
                 $doctor = \App\Models\Doctor::where('staff_account_id', $record->id)->first();
                 if ($doctor) {
                     $hasAppts = \Illuminate\Support\Facades\DB::table('appointments')->where('doctor_id', $doctor->id)->exists();
-                    if ($hasAppts) {
+                    $hasRx = \Illuminate\Support\Facades\DB::table('prescriptions')
+                        ->where('store_id', $doctor->store_id)
+                        ->where(function ($q) use ($doctor) {
+                            $q->where('doctor_id', $doctor->id)->orWhere('doctor_name', $doctor->name);
+                        })->exists();
+                    if ($hasAppts || $hasRx) {
                         $doctor->update(['is_active' => false]);
                     } else {
                         $doctor->delete();
@@ -803,20 +1118,26 @@ class DynamicApiController extends Controller
 
             if ($table === 'doctors') {
                 $hasAppts = \Illuminate\Support\Facades\DB::table('appointments')->where('doctor_id', $record->id)->exists();
+                $hasRx = \Illuminate\Support\Facades\DB::table('prescriptions')
+                    ->where('store_id', $record->store_id)
+                    ->where(function ($q) use ($record) {
+                        $q->where('doctor_id', $record->id)->orWhere('doctor_name', $record->name);
+                    })->exists();
+                $hasHistory = $hasAppts || $hasRx;
                 if ($record->staff_account_id) {
                     $staff = \App\Models\StaffAccount::find($record->staff_account_id);
                     if ($staff) {
-                        if ($hasAppts) {
+                        if ($hasHistory) {
                             $staff->update(['is_active' => false]);
                         } else {
                             $staff->delete();
                         }
                     }
                 }
-                if ($hasAppts) {
+                if ($hasHistory) {
                     $record->update(['is_active' => false]);
                     $this->invalidateTableCache($table, [], $request);
-                    return response()->json(['message' => 'Doctor has existing appointments and was marked as inactive.'], 200);
+                    return response()->json(['message' => 'Doctor has clinical or prescription history and was marked as inactive.'], 200);
                 }
             }
             $record->delete();

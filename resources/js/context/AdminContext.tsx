@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, ReactNode } from 'react';
 import { router } from '@inertiajs/react';
-import { api as apiClient } from '@/api';
+import { api as apiClient, clearClientAuthCaches } from '@/api';
 import type { Session } from '@/api';
 
 interface AdminProfile {
@@ -137,18 +137,24 @@ export function AdminProvider({ children }: { children: ReactNode }) {
   }, [loadAdminFromSession]);
 
   const logout = useCallback(async () => {
+    clearClientAuthCaches();
     try {
-      const csrf = document.cookie
+      const csrfCookie = document.cookie
         .split(';')
         .find(c => c.trim().startsWith('XSRF-TOKEN='))
         ?.split('=')[1] || '';
+      let csrf = csrfCookie;
+      try {
+        csrf = decodeURIComponent(csrfCookie);
+      } catch (_) {}
 
       await fetch('/admin/logout', {
         method: 'POST',
         credentials: 'same-origin',
+        redirect: 'manual',
         headers: {
           'X-Requested-With': 'XMLHttpRequest',
-          'X-XSRF-TOKEN': decodeURIComponent(csrf),
+          'X-XSRF-TOKEN': csrf,
           'Accept': 'application/json',
         },
       });
@@ -156,7 +162,7 @@ export function AdminProvider({ children }: { children: ReactNode }) {
 
     setSession(null);
     setAdmin(null);
-    window.location.href = '/admin/login';
+    window.location.replace('/admin/login');
   }, []);
 
   const isSuperOwner = ['super_owner', 'superadmin', 'super_admin'].includes(
