@@ -155,10 +155,55 @@ class StoreAccessHelper
     }
 
     /**
-     * Get the default landing route strictly based on the store's immutable business type.
+     * Determine whether a store role is strictly scoped to HRM & Biometric Attendance.
      */
-    public static function getLandingRouteForStore(?Store $store): string
+    public static function isHrmOnlyRole(?string $role): bool
     {
+        return in_array(strtolower(trim((string) $role)), ['hr_manager', 'hrm_officer', 'hrm_staff'], true);
+    }
+
+    /**
+     * Check if a route is allowed for an HRM-only staff role on any store type.
+     */
+    public static function isRouteAllowedForRole(string $pathname, ?string $role): bool
+    {
+        if (!self::isHrmOnlyRole($role)) {
+            return true;
+        }
+
+        $path = '/' . ltrim($pathname, '/');
+        $allowedPrefixes = [
+            '/hrm/attendance',
+            '/hrm-attendance',
+            '/attendance',
+            '/hrm/employees',
+            '/hrm/departments',
+            '/hrm/shifts',
+            '/hrm/leaves',
+            '/hrm/devices',
+            '/profile',
+            '/help',
+            '/learning-center',
+        ];
+
+        foreach ($allowedPrefixes as $prefix) {
+            if ($path === $prefix || str_starts_with($path, $prefix . '/')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Get the default landing route strictly based on the store's immutable business type and user role.
+     */
+    public static function getLandingRouteForStore(?Store $store, ?string $role = null): string
+    {
+        if (self::isHrmOnlyRole($role)) {
+            return '/hrm/attendance';
+        }
+
         if (!$store) {
             return '/dashboard';
         }

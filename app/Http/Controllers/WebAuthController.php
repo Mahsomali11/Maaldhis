@@ -56,7 +56,8 @@ class WebAuthController extends Controller
             $request->session()->forget('active_store_id');
             $request->cookies->remove('active_store_id');
             $activeStore = StoreAccessHelper::resolveActiveStore($request, $user, $ctx);
-            $targetRoute = StoreAccessHelper::getLandingRouteForStore($activeStore);
+            $userStoreRole = !empty($ctx['is_owner']) ? 'owner' : ($ctx['role'] ?? null);
+            $targetRoute = StoreAccessHelper::getLandingRouteForStore($activeStore, $userStoreRole);
 
             if ($request->header('X-Inertia')) {
                 return Inertia::location($targetRoute);

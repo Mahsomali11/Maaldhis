@@ -75,7 +75,8 @@ class HandleInertiaRequests extends Middleware
         $defaultLandingRoute = $is_admin ? '/admin/dashboard' : '/dashboard';
         if ($user && !$is_admin) {
             $activeStore = \App\Support\StoreAccessHelper::resolveActiveStore($request, $user, $ctx ?? null);
-            $defaultLandingRoute = \App\Support\StoreAccessHelper::getLandingRouteForStore($activeStore);
+            $userStoreRole = !empty($ctx['is_owner']) ? 'owner' : ($ctx['role'] ?? null);
+            $defaultLandingRoute = \App\Support\StoreAccessHelper::getLandingRouteForStore($activeStore, $userStoreRole);
             if ($activeStore && $request->hasSession()) {
                 $request->session()->put('active_store_id', $activeStore->id);
             }

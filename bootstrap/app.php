@@ -39,7 +39,8 @@ $app = Application::configure(basePath: dirname(__DIR__))
                 }
 
                 $activeStore = \App\Support\StoreAccessHelper::resolveActiveStore($request, $user, $ctx);
-                return \App\Support\StoreAccessHelper::getLandingRouteForStore($activeStore);
+                $userStoreRole = !empty($ctx['is_owner']) ? 'owner' : ($ctx['role'] ?? null);
+                return \App\Support\StoreAccessHelper::getLandingRouteForStore($activeStore, $userStoreRole);
             }
             return '/dashboard';
         });

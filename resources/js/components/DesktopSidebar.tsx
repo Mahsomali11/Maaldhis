@@ -287,11 +287,15 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
   const isExactActive = (path: string) => location.pathname === path;
 
   const isHrmStore = currentStore?.business_type === 'hrm';
+  const isHrmOnlyRole = ['hr_manager', 'hrm_officer', 'hrm_staff'].includes(String(role || '').toLowerCase());
   const isDentalClinic = currentStore?.business_type === 'dental_clinic';
   const isPharmacyMode = isPharmacyStore(currentStore);
   const isPharmacyEnabled = isPharmacyMode;
 
   const formatRoleLabel = (r: string) => {
+    if (['hr_manager', 'hrm_officer', 'hrm_staff'].includes(String(r || '').toLowerCase())) {
+      return 'HR Officer';
+    }
     if (isHrmStore) {
       if (r === 'owner') return 'Organization Owner';
       if (r === 'admin') return 'HR Manager';
@@ -472,15 +476,31 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
     return false;
   };
 
-  const activeMainSource = isHrmStore
-    ? hrmMainNav
-    : isDentalClinic
-      ? dentalMainNav
-      : isPharmacyMode
-        ? pharmacyMainNav
-        : mainNav;
+  const hrmOnlyStaffNav = [
+    { label: 'Attendance Report', icon: FileText, path: '/hrm/attendance' },
+    { label: 'Employees', icon: Users, path: '/hrm/employees' },
+    { label: 'Departments', icon: Layers, path: '/hrm/departments' },
+    { label: 'Shifts & Schedules', icon: Clock, path: '/hrm/shifts' },
+    { label: 'Leave Requests', icon: Calendar, path: '/hrm/leaves' },
+    { label: 'Biometric Devices', icon: Smartphone, path: '/hrm/devices' },
+  ];
 
-  const activeModuleSource = isHrmStore
+  const hrmOnlyBottomNav = [
+    { label: 'My Profile', icon: User, path: '/profile' },
+    { label: 'Help & Support', icon: HelpCircle, path: '/help' },
+  ];
+
+  const activeMainSource = isHrmOnlyRole
+    ? hrmOnlyStaffNav
+    : isHrmStore
+      ? hrmMainNav
+      : isDentalClinic
+        ? dentalMainNav
+        : isPharmacyMode
+          ? pharmacyMainNav
+          : mainNav;
+
+  const activeModuleSource = (isHrmStore || isHrmOnlyRole)
     ? hrmModuleNav
     : isDentalClinic
       ? dentalModuleNav
@@ -488,10 +508,12 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
         ? pharmacyModuleNav
         : moduleNav;
 
-  const filteredMainNav = activeMainSource.filter(item => isItemVisible(item.path));
-  const filteredModuleNav = isHrmStore ? [] : activeModuleSource.filter(item => isItemVisible(item.path));
-  const filteredAccountingNav = isHrmStore ? [] : accountingNav.filter(item => isItemVisible(item.path));
-  const filteredBottomNav = (isHrmStore ? hrmBottomNav : bottomNav).filter(item => isItemVisible(item.path));
+  const filteredMainNav = isHrmOnlyRole ? activeMainSource : activeMainSource.filter(item => isItemVisible(item.path));
+  const filteredModuleNav = (isHrmStore || isHrmOnlyRole) ? [] : activeModuleSource.filter(item => isItemVisible(item.path));
+  const filteredAccountingNav = (isHrmStore || isHrmOnlyRole) ? [] : accountingNav.filter(item => isItemVisible(item.path));
+  const filteredBottomNav = isHrmOnlyRole
+    ? hrmOnlyBottomNav
+    : (isHrmStore ? hrmBottomNav : bottomNav).filter(item => isItemVisible(item.path));
 
   const sharedNavProps = {
     hasFeature,
@@ -508,7 +530,7 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
       <aside className={`shrink-0 h-[100dvh] sticky top-0 flex flex-col bg-background z-20 ${isMobile ? 'w-full' : 'w-[280px] border-r border-border'}`}>
         
         {/* Brand Header */}
-        <div className="pt-8 pb-6 px-6 shrink-0 flex items-center gap-3 cursor-pointer" onClick={() => navigate(isAdmin ? '/admin/dashboard' : isPharmacyMode ? '/pharmacy/dashboard' : isDentalClinic ? '/dental/dashboard' : '/dashboard')}>
+        <div className="pt-8 pb-6 px-6 shrink-0 flex items-center gap-3 cursor-pointer" onClick={() => navigate(isAdmin ? '/admin/dashboard' : isHrmOnlyRole ? '/hrm/attendance' : isPharmacyMode ? '/pharmacy/dashboard' : isDentalClinic ? '/dental/dashboard' : '/dashboard')}>
           {systemLogo ? (
             <img src={systemLogo} alt={systemName} className="w-10 h-10 rounded-2xl object-contain bg-card border border-border p-1 shadow-sm shrink-0" />
           ) : (
@@ -519,7 +541,7 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
           <div className="flex flex-col min-w-0">
             <span className="font-black text-xl tracking-tight text-foreground leading-none truncate">{systemName}</span>
             <span className="text-[10px] font-bold text-primary capitalize tracking-widest mt-1 leading-none">
-              {isAdmin ? 'Admin Portal' : isHrmStore ? 'HRM & Biometric' : isPharmacyMode ? 'Pharmacy & Dispensary' : isDentalClinic ? 'Dental Clinic' : 'POS System'}
+              {isAdmin ? 'Admin Portal' : (isHrmStore || isHrmOnlyRole) ? 'HRM & Biometric' : isPharmacyMode ? 'Pharmacy & Dispensary' : isDentalClinic ? 'Dental Clinic' : 'POS System'}
             </span>
           </div>
         </div>
@@ -617,7 +639,7 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
             <>
               <div className="space-y-1">
                 <p className="text-[11px] font-bold text-muted-foreground capitalize tracking-widest px-4 mb-3">
-                  {isHrmStore ? 'HRM & Attendance' : isPharmacyMode ? 'Pharmacy' : isDentalClinic ? 'Clinical' : 'Main'}
+                  {(isHrmStore || isHrmOnlyRole) ? 'HRM & Attendance' : isPharmacyMode ? 'Pharmacy' : isDentalClinic ? 'Clinical' : 'Main'}
                 </p>
                 {filteredMainNav.map(item => <SidebarNavItem key={item.path} {...sharedNavProps} {...item} />)}
               </div>

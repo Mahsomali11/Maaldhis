@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { router, usePage } from '@inertiajs/react';
 import PageHeader from '@/components/PageHeader';
 import { useApp } from '@/context/AppContext';
-import { Trash2, UserPlus, X, Pencil, Plus, Search, ShieldAlert, BadgeCheck, LayoutGrid, Eye, Stethoscope, Calendar, Receipt, Pill, ShoppingCart } from 'lucide-react';
+import { Trash2, UserPlus, X, Pencil, Plus, Search, ShieldAlert, BadgeCheck, LayoutGrid, Eye, Stethoscope, Calendar, Receipt, Pill, ShoppingCart, UserCheck } from 'lucide-react';
 import StaffActivityDashboard from '@/components/StaffActivityDashboard';
 import { toast } from 'sonner';
 import { isValidEmail, normalizeEmail } from '@/lib/validation';
@@ -241,6 +241,13 @@ export default function StaffAccountsPage() {
       return (
         <span className="inline-flex items-center gap-1 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20 px-2.5 py-0.5 rounded-full text-[10px] font-bold capitalize tracking-widest">
           <ShoppingCart size={10} /> Dispensary Tech
+        </span>
+      );
+    }
+    if (r === 'hr_manager' || r === 'hrm_officer' || r === 'hrm_staff') {
+      return (
+        <span className="inline-flex items-center gap-1 bg-primary/10 text-primary border border-primary/20 px-2.5 py-0.5 rounded-full text-[10px] font-bold capitalize tracking-widest">
+          <UserCheck size={10} /> HR Officer
         </span>
       );
     }
@@ -496,6 +503,7 @@ export default function StaffAccountsPage() {
                   { name: 'Admin', desc: 'Manage staff, inventory, and reports', icon: ShieldAlert, color: 'text-info bg-info/10' },
                   { name: 'Inventory Manager', desc: 'Manage stock and transfers', icon: LayoutGrid, color: 'text-warning bg-warning/10' },
                   { name: 'Cashier', desc: 'Process sales and handle payments', icon: BadgeCheck, color: 'text-success bg-success/10' },
+                  { name: 'HR Officer (HRM Only)', desc: 'Access only HRM, Attendance, Employees, Shifts, Leaves & Biometric Devices', icon: UserCheck, color: 'text-primary bg-primary/10' },
                 ]).map(r => (
                   <div key={r.name} className="flex items-start gap-4">
                     <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${r.color}`}>
@@ -615,7 +623,8 @@ export default function StaffAccountsPage() {
                         <option value="doctor">Resident Doctor / Prescriber</option>
                         <option value="dispensary_tech">Dispensary Tech</option>
                         <option value="pharmacy_manager">Pharmacy Manager</option>
-                        {!['pharmacist', 'doctor', 'dispensary_tech', 'pharmacy_manager'].includes(role) && (
+                        <option value="hr_manager">HR Officer (HRM Only)</option>
+                        {!['pharmacist', 'doctor', 'dispensary_tech', 'pharmacy_manager', 'hr_manager', 'hrm_officer', 'hrm_staff'].includes(role) && (
                           <option value={role}>{role.replace(/_/g, ' ')} (Legacy)</option>
                         )}
                       </>
@@ -625,6 +634,7 @@ export default function StaffAccountsPage() {
                         <option value="dentist">Dental Doctor / Dentist</option>
                         <option value="receptionist">Receptionist / Front Desk</option>
                         <option value="cashier">Cashier / Billing Clerk</option>
+                        <option value="hr_manager">HR Officer (HRM Only)</option>
                         {role === 'inventory_manager' && (
                           <option value="inventory_manager">Inventory Manager (Legacy)</option>
                         )}
@@ -634,6 +644,7 @@ export default function StaffAccountsPage() {
                         <option value="cashier">Cashier</option>
                         <option value="admin">Admin</option>
                         <option value="inventory_manager">Inventory Manager</option>
+                        <option value="hr_manager">HR Officer (HRM Only)</option>
                       </>
                     )}
                   </select>

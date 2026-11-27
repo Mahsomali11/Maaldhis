@@ -31,11 +31,26 @@ class StoreRouteGuardMiddleware
         }
 
         $activeStore = StoreAccessHelper::resolveActiveStore($request, $user, $ctx);
-        if (!$activeStore) {
+        $userStoreRole = !empty($ctx['is_owner']) ? 'owner' : ($ctx['role'] ?? 'staff');
+        $path = '/' . ltrim($request->path(), '/');
+
+        // Enforce strict HRM-only boundary for HR Officer / hr_manager staff accounts on any store
+        if (StoreAccessHelper::isHrmOnlyRole($userStoreRole)) {
+            if (!StoreAccessHelper::isRouteAllowedForRole($path, $userStoreRole)) {
+                if ($request->expectsJson()) {
+                    return response()->json([
+                        'error' => 'Forbidden: Your account is scoped to HRM & Attendance only.',
+                        'redirect' => '/hrm/attendance',
+                    ], 403);
+                }
+                return redirect('/hrm/attendance');
+            }
             return $next($request);
         }
 
-        $path = '/' . ltrim($request->path(), '/');
+        if (!$activeStore) {
+            return $next($request);
+        }
 
         // Handle generic /dashboard landing route strictly:
         if ($path === '/dashboard' || $path === '/') {

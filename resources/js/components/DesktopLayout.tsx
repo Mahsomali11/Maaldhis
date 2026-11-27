@@ -69,6 +69,31 @@ export default function DesktopLayout({ children }: DesktopLayoutProps) {
       const landing = isPharmacy ? '/pharmacy/dashboard' : isDental ? '/dental/dashboard' : '/dashboard';
       const role = String(pageAuthUser?.role || user?.role || 'owner').toLowerCase();
       const isStoreAdmin = ['owner', 'admin', 'clinic_admin', 'pharmacy_manager'].includes(role);
+      const isHrmOnlyRole = ['hr_manager', 'hrm_officer', 'hrm_staff'].includes(role);
+
+      // Strict HRM-only staff role boundary on any store
+      if (isHrmOnlyRole) {
+        const hrmAllowed = [
+          '/hrm/attendance',
+          '/hrm-attendance',
+          '/attendance',
+          '/hrm/employees',
+          '/hrm/departments',
+          '/hrm/shifts',
+          '/hrm/leaves',
+          '/hrm/devices',
+          '/profile',
+          '/help',
+          '/learning-center',
+        ];
+        const allowed = hrmAllowed.some((prefix) => path === prefix || path.startsWith(prefix + '/'));
+        if (!allowed) {
+          toast.error('Access denied: your account is scoped to HRM & Attendance only.');
+          router.visit('/hrm/attendance');
+          return;
+        }
+        return;
+      }
 
       // Role checks
       if (['/staff-accounts', '/payment-accounts', '/store-edit', '/preferences'].includes(path) && !isStoreAdmin) {

@@ -230,6 +230,9 @@ Route::middleware(['auth:sanctum'])->group(function () {
             Route::post('/reconcile-inventory', [\App\Http\Controllers\AccountingController::class, 'reconcileInventory']);
         });
 
+        // Historical As-Of Date Stock Valuation Report
+        Route::get('/stock-report', [\App\Http\Controllers\StockReportController::class, 'index']);
+
         // Full HRM, Universal Biometric Connector & Smart Attendance Module
         Route::prefix('hrm')->group(function () {
             Route::get('/overview', [\App\Http\Controllers\HrmAttendanceController::class, 'overview']);

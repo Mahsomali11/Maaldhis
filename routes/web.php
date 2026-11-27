@@ -101,7 +101,7 @@ Route::prefix('admin')->middleware(['auth', 'admin', 'role:super_admin'])->group
 // NORMAL USER ROUTES — Requires auth, blocks super admin users
 // ============================================================
 
-Route::middleware(['auth', 'block_admin', 'role:owner,admin,accountant,cashier,inventory_manager,staff', 'store_guard'])->group(function () {
+Route::middleware(['auth', 'block_admin', 'role:owner,admin,accountant,cashier,inventory_manager,hr_manager,hrm_officer,hrm_staff,staff', 'store_guard'])->group(function () {
     Route::get('/dashboard', function () {
         $activeStore = \App\Support\StoreAccessHelper::resolveActiveStore(request());
         if ($activeStore && ($activeStore->business_type === 'pharmacy' || !empty($activeStore->has_pharmacy_module))) {
