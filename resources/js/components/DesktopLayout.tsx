@@ -108,15 +108,18 @@ export default function DesktopLayout({ children }: DesktopLayoutProps) {
   // Check feature access
   useEffect(() => {
     // Check if we are fully loaded
-    if (!licenseStatus) return;
+    if (!licenseStatus || !currentStore) return;
 
     const path = url.split('?')[0];
+    if (path === '/upgrade') return;
+
     const isPharmacyPath = path === '/pharmacy' || path.startsWith('/pharmacy/');
     const isDentalPath = path.startsWith('/dental/');
     const currentIsPharmacy = isPharmacyStore(currentStore);
     const currentIsDental = currentStore?.business_type === 'dental_clinic' || currentStore?.business_type === 'dental';
+    const currentIsHrm = currentStore?.business_type === 'hrm';
     // Skip route-feature redirect while switching stores across business modes (server guard handles URL mismatches)
-    if ((isPharmacyPath && !currentIsPharmacy) || (isDentalPath && !currentIsDental)) {
+    if (currentIsHrm || (isPharmacyPath && !currentIsPharmacy) || (isDentalPath && !currentIsDental)) {
       return;
     }
 

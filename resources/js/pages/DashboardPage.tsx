@@ -715,7 +715,7 @@ export default function DashboardPage() {
                 </h3>
                 {lowStockCount > 0 && (
                   <span className="bg-secondary text-primary border border-border/50 shadow-sm text-[10px] px-2 py-0.5 rounded font-bold  capitalize tracking-wider">
-                    {lowStockCount} Issues
+                    {lowStockCount} {lowStockCount === 1 ? 'Issue' : 'Issues'}
                   </span>
                 )}
               </div>

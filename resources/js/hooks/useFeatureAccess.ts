@@ -26,14 +26,22 @@ export function useFeatureAccess() {
       return storeFeatures?.[key] !== false;
     }
 
-    // For Pharmacy stores, Patients & Doctors modules are enabled unless explicitly disabled in plan
+    // For Pharmacy stores, core pharmacy modules are enabled unless explicitly disabled in plan
     const isPharmacy =
       currentStore?.business_type === 'pharmacy' ||
       (currentStore?.business_type !== 'dental_clinic' && Boolean(currentStore?.has_pharmacy_module));
-    if (
-      isPharmacy &&
-      (key === 'pharmacy_patients' || key === 'pharmacy_doctors')
-    ) {
+    const pharmacyKeys: FeatureKey[] = [
+      'pharmacy_dashboard',
+      'pharmacy_pos',
+      'pharmacy_medicines',
+      'pharmacy_batches',
+      'pharmacy_prescriptions',
+      'pharmacy_patients',
+      'pharmacy_doctors',
+      'purchases',
+      'suppliers',
+    ];
+    if (isPharmacy && pharmacyKeys.includes(key)) {
       return storeFeatures?.[key] !== false;
     }
     

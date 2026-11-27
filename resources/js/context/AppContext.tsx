@@ -691,7 +691,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
       } catch (_) {}
     }
-    setState(prev => ({ ...prev, currentStore: normalized }));
+    setState(prev => ({
+      ...prev,
+      currentStore: normalized,
+      licenseStatus: null,
+      storeFeatures: {},
+    }));
     loadStoreData(normalized.id);
   }, [loadStoreData]);
 

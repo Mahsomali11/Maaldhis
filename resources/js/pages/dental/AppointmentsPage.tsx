@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { router } from '@inertiajs/react';
 import PageHeader from '@/components/PageHeader';
 import { useApp } from '@/context/AppContext';
@@ -40,8 +40,27 @@ export default function AppointmentsPage() {
   const [showModal, setShowModal] = useState(false);
   const [editingAppt, setEditingAppt] = useState<Appointment | null>(null);
   const [saving, setSaving] = useState(false);
+  const hasConsumedUrlPrefillRef = useRef(false);
 
   const todayStr = new Date().toISOString().split('T')[0];
+
+  const buildInitialForm = useCallback(() => {
+    const defaultDoctor = doctors[0];
+    return {
+      patient_id: '',
+      patient_name: '',
+      patient_phone: '',
+      doctor_id: defaultDoctor ? defaultDoctor.id : '',
+      doctor_name: defaultDoctor ? defaultDoctor.name : (user?.full_name || 'Dr. On Duty'),
+      service_id: '',
+      appointment_date: todayStr,
+      appointment_time: '09:00',
+      duration_minutes: '30',
+      reason: COMMON_REASONS[0],
+      status: 'scheduled' as Appointment['status'],
+      notes: '',
+    };
+  }, [doctors, user?.full_name, todayStr]);
 
   const [form, setForm] = useState({
     patient_id: '',
@@ -117,15 +136,25 @@ export default function AppointmentsPage() {
     loadData();
   }, [loadData]);
 
-  // Pre-fill patient or doctor if in URL
+  // Pre-fill patient or doctor if in URL (only once on initial load, then clean URL)
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || hasConsumedUrlPrefillRef.current) return;
     const params = new URLSearchParams(window.location.search);
     const pid = params.get('patient_id');
     const docId = params.get('doctor_id');
     const docName = params.get('doctor_name');
 
-    if (pid && patients.length > 0) {
+    if (!pid && !docId && !docName) {
+      hasConsumedUrlPrefillRef.current = true;
+      return;
+    }
+
+    if (pid && patients.length === 0) {
+      return;
+    }
+
+    hasConsumedUrlPrefillRef.current = true;
+    if (pid) {
       const found = patients.find(p => p.id === pid);
       if (found) {
         setEditingAppt(null);
@@ -138,11 +167,9 @@ export default function AppointmentsPage() {
           ...(docName ? { doctor_name: docName } : {}),
         }));
         setShowModal(true);
-        return;
       }
-    }
-
-    if (docId || docName) {
+    } else if (docId || docName) {
+      setEditingAppt(null);
       setForm(prev => ({
         ...prev,
         doctor_id: docId || '',
@@ -150,6 +177,10 @@ export default function AppointmentsPage() {
       }));
       setShowModal(true);
     }
+
+    try {
+      window.history.replaceState({}, '', window.location.pathname);
+    } catch (_) {}
   }, [patients]);
 
   const handlePatientSelect = (patientId: string) => {
@@ -196,23 +227,15 @@ export default function AppointmentsPage() {
     }
   };
 
+  const closeModal = () => {
+    setShowModal(false);
+    setEditingAppt(null);
+    setForm(buildInitialForm());
+  };
+
   const openBookModal = () => {
     setEditingAppt(null);
-    const defaultDoctor = doctors[0];
-    setForm({
-      patient_id: '',
-      patient_name: '',
-      patient_phone: '',
-      doctor_id: defaultDoctor ? defaultDoctor.id : '',
-      doctor_name: defaultDoctor ? defaultDoctor.name : (user?.full_name || 'Dr. On Duty'),
-      service_id: '',
-      appointment_date: todayStr,
-      appointment_time: '09:00',
-      duration_minutes: '30',
-      reason: COMMON_REASONS[0],
-      status: 'scheduled',
-      notes: '',
-    });
+    setForm(buildInitialForm());
     setShowModal(true);
   };
 
@@ -270,7 +293,7 @@ export default function AppointmentsPage() {
         toast.error('Failed to update appointment');
       } else {
         toast.success('Appointment updated');
-        setShowModal(false);
+        closeModal();
         loadData();
       }
     } else {
@@ -281,7 +304,7 @@ export default function AppointmentsPage() {
         toast.error('Failed to schedule appointment');
       } else {
         toast.success('Appointment scheduled');
-        setShowModal(false);
+        closeModal();
         loadData();
       }
     }
@@ -789,7 +812,7 @@ export default function AppointmentsPage() {
               <div className="flex justify-end gap-3 pt-4 border-t border-border">
                 <button
                   type="button"
-                  onClick={() => setShowModal(false)}
+                  onClick={closeModal}
                   className="px-4 py-2 rounded-lg bg-muted text-foreground text-sm font-semibold hover:bg-accent"
                 >
                   Cancel
