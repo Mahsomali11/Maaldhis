@@ -346,7 +346,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return ls !== 'suspended' && ls !== 'canceled' && ls !== 'cancelled' && ls !== 'expired';
     }
     const rawStatus = String(ls.status || '').toLowerCase();
-    if (rawStatus === 'none') return true;
+    if (rawStatus === 'none' || rawStatus === 'expired' || rawStatus === 'inactive') return false;
     if (rawStatus === 'suspended' || rawStatus === 'canceled' || rawStatus === 'cancelled') {
       return false;
     }

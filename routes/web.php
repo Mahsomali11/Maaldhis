@@ -41,7 +41,12 @@ Route::middleware('guest')->group(function () {
 
     // Normal User Signup
     Route::get('/signup', function () {
-        return Inertia::render('SignupPage');
+        $plans = \App\Models\Plan::where('is_active', true)
+            ->orderBy('monthly_price', 'asc')
+            ->get(['id', 'name', 'monthly_price', 'yearly_price', 'max_users', 'max_devices', 'max_stores', 'features']);
+        return Inertia::render('SignupPage', [
+            'plans' => $plans,
+        ]);
     })->name('signup');
 
     Route::post('/signup/send-otp', [\App\Http\Controllers\WebAuthController::class, 'sendRegistrationOtp']);

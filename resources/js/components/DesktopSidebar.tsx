@@ -550,8 +550,13 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
         {!isAdmin && (
           <div className="px-6 mb-4 relative z-50" ref={dropdownRef}>
             <button
-              onClick={() => setStoreDropdownOpen(!storeDropdownOpen)}
-              className="w-full flex items-center justify-between bg-card border border-border p-3 rounded-2xl transition-all shadow-sm hover:shadow-md hover:border-primary/30"
+              type="button"
+              onClick={() => {
+                if (role === 'owner') {
+                  setStoreDropdownOpen(!storeDropdownOpen);
+                }
+              }}
+              className={`w-full flex items-center justify-between bg-card border border-border p-3 rounded-2xl transition-all shadow-sm ${role === 'owner' ? 'hover:shadow-md hover:border-primary/30 cursor-pointer' : 'cursor-default'}`}
             >
               <div className="flex items-center gap-3 min-w-0">
                 {currentStore?.logo_url ? (
@@ -566,10 +571,10 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
                   <p className="text-[10px] font-bold text-muted-foreground capitalize tracking-widest truncate">{formatRoleLabel(role)}</p>
                 </div>
               </div>
-              <ChevronsUpDown size={16} className="text-muted-foreground shrink-0" />
+              {role === 'owner' && <ChevronsUpDown size={16} className="text-muted-foreground shrink-0" />}
             </button>
 
-            {storeDropdownOpen && (
+            {role === 'owner' && storeDropdownOpen && (
               <div className="absolute top-full left-6 right-6 mt-2 bg-card border border-border rounded-2xl shadow-xl overflow-hidden text-foreground animate-in fade-in slide-in-from-top-2 duration-200">
                 <div className="p-3 border-b border-border bg-muted/10">
                   <p className="font-bold text-sm text-foreground truncate">{currentStore?.store_name || 'My Store'}</p>

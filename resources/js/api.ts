@@ -41,19 +41,19 @@ export function clearClientAuthCaches(): void {
         }
       }
       keysToRemove.forEach(k => localStorage.removeItem(k));
-    } catch (_) {}
+    } catch (_) { }
   }
 
   if (typeof document !== 'undefined') {
     try {
       document.cookie = 'active_store_id=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; max-age=0; SameSite=Lax';
-    } catch (_) {}
+    } catch (_) { }
   }
 
   if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
     try {
       navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_AUTH_STATE' });
-    } catch (_) {}
+    } catch (_) { }
   }
 }
 
@@ -97,6 +97,8 @@ const getHeaders = (extraHeaders?: Record<string, string>): Record<string, strin
     ...(extraHeaders || {})
   };
 };
+
+export const getApiHeaders = getHeaders;
 
 function filterCachedRecords(records: any[], query: Record<string, string>): any[] {
   let result = [...records];
@@ -452,24 +454,24 @@ class QueryBuilder {
 
         // Cache fresh records to IndexedDB for offline availability
         if (method === 'GET' && Array.isArray(data)) {
-          cacheRecords(this.table, data).catch(() => {});
+          cacheRecords(this.table, data).catch(() => { });
         } else if (method === 'POST' && data) {
           if (Array.isArray(data)) {
-            cacheRecords(this.table, data).catch(() => {});
+            cacheRecords(this.table, data).catch(() => { });
           } else {
-            cacheRecord(this.table, data).catch(() => {});
+            cacheRecord(this.table, data).catch(() => { });
           }
         } else if (method === 'PATCH' && this.payload) {
           const id = this.getIdFromQueryOrPayload();
           if (id) {
             getCachedRecord(this.table, id).then(existing => {
-              cacheRecord(this.table, { ...(existing || {}), ...this.payload }).catch(() => {});
-            }).catch(() => {});
+              cacheRecord(this.table, { ...(existing || {}), ...this.payload }).catch(() => { });
+            }).catch(() => { });
           }
         } else if (method === 'DELETE') {
           const id = this.getIdFromQueryOrPayload();
           if (id) {
-            removeCachedRecord(this.table, id).catch(() => {});
+            removeCachedRecord(this.table, id).catch(() => { });
           }
         }
 
@@ -557,7 +559,7 @@ class LaravelAuthMock {
           if (user && user.id) {
             const session: Session = { access_token: 'session', user };
             this.sessionCache = { session, expiresAt: Date.now() + 15000 };
-            try { localStorage.setItem('cached_auth_user', JSON.stringify(user)); } catch (_) {}
+            try { localStorage.setItem('cached_auth_user', JSON.stringify(user)); } catch (_) { }
             return { data: { session }, error: null };
           }
           if (parsed?.props?.auth && user === null && !parsed?.props?.isOfflineFallback) {
@@ -580,7 +582,7 @@ class LaravelAuthMock {
             return { data: { session }, error: null };
           }
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     if (isBrowserOffline) {
@@ -600,7 +602,7 @@ class LaravelAuthMock {
         const user = await res.json();
         const session: Session = { access_token: 'session', user };
         this.sessionCache = { session, expiresAt: Date.now() + 60000 };
-        try { localStorage.setItem('cached_auth_user', JSON.stringify(user)); } catch (_) {}
+        try { localStorage.setItem('cached_auth_user', JSON.stringify(user)); } catch (_) { }
         return { data: { session }, error: null };
       }
     } catch (e) { }
@@ -616,7 +618,7 @@ class LaravelAuthMock {
             return { data: { session }, error: null };
           }
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     return { data: { session: null }, error: null };
@@ -652,7 +654,7 @@ class LaravelAuthMock {
         credentials: 'same-origin',
         redirect: 'manual',
       });
-    } catch (_) {}
+    } catch (_) { }
 
     clearClientAuthCaches();
 
@@ -715,7 +717,7 @@ async function fetchStoreLicenseCombined(storeId: string): Promise<{ status: any
       if (cached) {
         return JSON.parse(cached);
       }
-    } catch (_) {}
+    } catch (_) { }
 
     return {
       status: { status: 'active', plan_name: 'Offline Active', days_remaining: 999 },
@@ -747,7 +749,7 @@ async function fetchStoreLicenseCombined(storeId: string): Promise<{ status: any
             status: data.status,
             features: data.features || {},
           };
-          try { localStorage.setItem(`cached_license_${storeId}`, JSON.stringify(result)); } catch (_) {}
+          try { localStorage.setItem(`cached_license_${storeId}`, JSON.stringify(result)); } catch (_) { }
           return result;
         }
       }
@@ -813,7 +815,7 @@ async function fetchStoreLicenseCombined(storeId: string): Promise<{ status: any
             },
             features,
           };
-          try { localStorage.setItem(`cached_license_${storeId}`, JSON.stringify(result)); } catch (_) {}
+          try { localStorage.setItem(`cached_license_${storeId}`, JSON.stringify(result)); } catch (_) { }
           return result;
         }
       }
@@ -825,7 +827,7 @@ async function fetchStoreLicenseCombined(storeId: string): Promise<{ status: any
       if (cached) {
         return JSON.parse(cached);
       }
-    } catch (_) {}
+    } catch (_) { }
 
     return {
       status: { status: 'active', plan_name: 'Offline Active', days_remaining: 999 },
@@ -841,9 +843,22 @@ export const api = {
   auth: new LaravelAuthMock(),
   from: (table: string) => new QueryBuilder(table),
   rpc: async (fn: string, params: any) => {
-    // Mock RPC calls
+    // Store creation policy check
     if (fn === 'check_store_creation_allowed') {
-      return { data: { allowed: true } };
+      try {
+        const res = await fetch(`${API_URL}/store-creation-policy`, {
+          headers: getHeaders(),
+          credentials: 'same-origin',
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          return { data: { allowed: false, reason: err?.error || err?.message || 'Unable to verify store creation policy.' }, error: err };
+        }
+        const policy = await res.json();
+        return { data: policy, error: null };
+      } catch (e: any) {
+        return { data: { allowed: false, reason: e?.message || 'Network error checking store limit.' }, error: e };
+      }
     }
     if (fn === 'inherit_owner_license') {
       return { data: { inherited: true } };
@@ -865,7 +880,7 @@ export const api = {
         try {
           const cached = localStorage.getItem(`cached_admin_role_${params._user_id}`);
           if (cached) return { data: cached };
-        } catch (_) {}
+        } catch (_) { }
         return { data: null };
       }
 
@@ -880,7 +895,7 @@ export const api = {
         clearTimeout(timeoutId);
         const roles = await res.json();
         if (roles && roles.length > 0) {
-          try { localStorage.setItem(`cached_admin_role_${params._user_id}`, roles[0].role); } catch (_) {}
+          try { localStorage.setItem(`cached_admin_role_${params._user_id}`, roles[0].role); } catch (_) { }
           return { data: roles[0].role };
         }
         return { data: null };
@@ -888,7 +903,7 @@ export const api = {
         try {
           const cached = localStorage.getItem(`cached_admin_role_${params._user_id}`);
           if (cached) return { data: cached };
-        } catch (_) {}
+        } catch (_) { }
         return { data: null };
       }
     }
@@ -902,7 +917,7 @@ export const api = {
           if (cachedStr) {
             cachedData = JSON.parse(cachedStr);
           }
-        } catch (_) {}
+        } catch (_) { }
 
         if (!cachedData) {
           cachedData = {
@@ -1034,7 +1049,7 @@ export const api = {
             cachedData.pharmacySales = [...newSales, ...(cachedData.pharmacySales || [])];
           }
           if (dbPharmacySaleItems && dbPharmacySaleItems.length > 0) cachedData.pharmacySaleItems = dbPharmacySaleItems;
-        } catch (_) {}
+        } catch (_) { }
 
         return { data: cachedData, error: null };
       };
@@ -1062,33 +1077,33 @@ export const api = {
           const data = await res.json();
           try {
             localStorage.setItem(`cached_store_data_${params._store_id}`, JSON.stringify(data));
-            if (Array.isArray(data.items) && params._store_id) replaceStoreCachedRecords('items', params._store_id, data.items).catch(() => {});
-            if (Array.isArray(data.customers)) cacheRecords('customers', data.customers).catch(() => {});
-            if (Array.isArray(data.suppliers)) cacheRecords('suppliers', data.suppliers).catch(() => {});
-            if (Array.isArray(data.expenses)) cacheRecords('expenses', data.expenses).catch(() => {});
-            if (Array.isArray(data.sales)) cacheRecords('sales', data.sales).catch(() => {});
-            if (Array.isArray(data.categories)) cacheRecords('categories', data.categories).catch(() => {});
-            if (Array.isArray(data.payments)) cacheRecords('payments', data.payments).catch(() => {});
-            if (Array.isArray(data.returns)) cacheRecords('returns', data.returns).catch(() => {});
-            if (Array.isArray(data.stockTransfers)) cacheRecords('stock_transfers', data.stockTransfers).catch(() => {});
-            if (Array.isArray(data.purchases)) cacheRecords('purchases', data.purchases).catch(() => {});
-            if (Array.isArray(data.staffAccounts)) cacheRecords('staff_accounts', data.staffAccounts).catch(() => {});
-            if (Array.isArray(data.paymentAccounts)) cacheRecords('payment_accounts', data.paymentAccounts).catch(() => {});
-            if (Array.isArray(data.patients)) cacheRecords('patients', data.patients).catch(() => {});
-            if (Array.isArray(data.dentalServices)) cacheRecords('dental_services', data.dentalServices).catch(() => {});
-            if (Array.isArray(data.dentalItems)) cacheRecords('dental_items', data.dentalItems).catch(() => {});
-            if (Array.isArray(data.treatments)) cacheRecords('treatments', data.treatments).catch(() => {});
-            if (Array.isArray(data.appointments)) cacheRecords('appointments', data.appointments).catch(() => {});
-            if (Array.isArray(data.dentalCharts)) cacheRecords('dental_charts', data.dentalCharts).catch(() => {});
-            if (Array.isArray(data.doctors)) cacheRecords('doctors', data.doctors).catch(() => {});
-            if (Array.isArray(data.pharmacyMedicines)) cacheRecords('pharmacy_medicines', data.pharmacyMedicines).catch(() => {});
-            if (Array.isArray(data.pharmacyUnits)) cacheRecords('pharmacy_units', data.pharmacyUnits).catch(() => {});
-            if (Array.isArray(data.pharmacyBatches)) cacheRecords('pharmacy_batches', data.pharmacyBatches).catch(() => {});
-            if (Array.isArray(data.prescriptions)) cacheRecords('prescriptions', data.prescriptions).catch(() => {});
-            if (Array.isArray(data.prescriptionItems)) cacheRecords('prescription_items', data.prescriptionItems).catch(() => {});
-            if (Array.isArray(data.pharmacySales)) cacheRecords('pharmacy_sales', data.pharmacySales).catch(() => {});
-            if (Array.isArray(data.pharmacySaleItems)) cacheRecords('pharmacy_sale_items', data.pharmacySaleItems).catch(() => {});
-          } catch (_) {}
+            if (Array.isArray(data.items) && params._store_id) replaceStoreCachedRecords('items', params._store_id, data.items).catch(() => { });
+            if (Array.isArray(data.customers)) cacheRecords('customers', data.customers).catch(() => { });
+            if (Array.isArray(data.suppliers)) cacheRecords('suppliers', data.suppliers).catch(() => { });
+            if (Array.isArray(data.expenses)) cacheRecords('expenses', data.expenses).catch(() => { });
+            if (Array.isArray(data.sales)) cacheRecords('sales', data.sales).catch(() => { });
+            if (Array.isArray(data.categories)) cacheRecords('categories', data.categories).catch(() => { });
+            if (Array.isArray(data.payments)) cacheRecords('payments', data.payments).catch(() => { });
+            if (Array.isArray(data.returns)) cacheRecords('returns', data.returns).catch(() => { });
+            if (Array.isArray(data.stockTransfers)) cacheRecords('stock_transfers', data.stockTransfers).catch(() => { });
+            if (Array.isArray(data.purchases)) cacheRecords('purchases', data.purchases).catch(() => { });
+            if (Array.isArray(data.staffAccounts)) cacheRecords('staff_accounts', data.staffAccounts).catch(() => { });
+            if (Array.isArray(data.paymentAccounts)) cacheRecords('payment_accounts', data.paymentAccounts).catch(() => { });
+            if (Array.isArray(data.patients)) cacheRecords('patients', data.patients).catch(() => { });
+            if (Array.isArray(data.dentalServices)) cacheRecords('dental_services', data.dentalServices).catch(() => { });
+            if (Array.isArray(data.dentalItems)) cacheRecords('dental_items', data.dentalItems).catch(() => { });
+            if (Array.isArray(data.treatments)) cacheRecords('treatments', data.treatments).catch(() => { });
+            if (Array.isArray(data.appointments)) cacheRecords('appointments', data.appointments).catch(() => { });
+            if (Array.isArray(data.dentalCharts)) cacheRecords('dental_charts', data.dentalCharts).catch(() => { });
+            if (Array.isArray(data.doctors)) cacheRecords('doctors', data.doctors).catch(() => { });
+            if (Array.isArray(data.pharmacyMedicines)) cacheRecords('pharmacy_medicines', data.pharmacyMedicines).catch(() => { });
+            if (Array.isArray(data.pharmacyUnits)) cacheRecords('pharmacy_units', data.pharmacyUnits).catch(() => { });
+            if (Array.isArray(data.pharmacyBatches)) cacheRecords('pharmacy_batches', data.pharmacyBatches).catch(() => { });
+            if (Array.isArray(data.prescriptions)) cacheRecords('prescriptions', data.prescriptions).catch(() => { });
+            if (Array.isArray(data.prescriptionItems)) cacheRecords('prescription_items', data.prescriptionItems).catch(() => { });
+            if (Array.isArray(data.pharmacySales)) cacheRecords('pharmacy_sales', data.pharmacySales).catch(() => { });
+            if (Array.isArray(data.pharmacySaleItems)) cacheRecords('pharmacy_sale_items', data.pharmacySaleItems).catch(() => { });
+          } catch (_) { }
           return { data, error: null };
         } else {
           return resolveOfflineStoreData(params._store_id);

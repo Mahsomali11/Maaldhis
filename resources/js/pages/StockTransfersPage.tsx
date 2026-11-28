@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import PageHeader from '@/components/PageHeader';
 import { useApp } from '@/context/AppContext';
-import { X, ArrowRight, Plus, Package, MapPin, Truck, Store, ArrowRightLeft, Clock, CheckCircle2, ShieldAlert } from 'lucide-react';
+import { X, ArrowRight, Plus, Package, MapPin, Truck, Store, ArrowRightLeft, Clock, CheckCircle2, ShieldAlert, Eye, Check } from 'lucide-react';
 import { toast } from 'sonner';
-import { api as apiClient } from '@/api';
+import { api as apiClient, getApiHeaders } from '@/api';
 import { SearchableSelect } from '@/components/ui/searchable-select';
 
 export default function StockTransfersPage() {
@@ -14,6 +14,82 @@ export default function StockTransfersPage() {
   const [addItemId, setAddItemId] = useState('');
   const [addQty, setAddQty] = useState('1');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [detailTransfer, setDetailTransfer] = useState<any | null>(null);
+  const [detailItems, setDetailItems] = useState<any[]>([]);
+  const [loadingDetails, setLoadingDetails] = useState(false);
+  const [processingActionId, setProcessingActionId] = useState<string | null>(null);
+
+  const openDetails = async (transfer: any) => {
+    setDetailTransfer(transfer);
+    setDetailItems([]);
+    setLoadingDetails(true);
+    try {
+      const res = await fetch(`/api/rest/v1/stock-transfers/${transfer.id}/details`, {
+        headers: getApiHeaders(),
+        credentials: 'same-origin',
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(json?.error || 'Failed to load transfer details');
+        return;
+      }
+      setDetailTransfer(json.transfer || transfer);
+      setDetailItems(Array.isArray(json.items) ? json.items : []);
+    } catch (err: any) {
+      toast.error(err?.message || 'Network error loading transfer details');
+    } finally {
+      setLoadingDetails(false);
+    }
+  };
+
+  const handleAcceptTransfer = async (transferId: string) => {
+    if (processingActionId) return;
+    setProcessingActionId(transferId);
+    try {
+      const res = await fetch(`/api/rest/v1/stock-transfers/${transferId}/accept`, {
+        method: 'POST',
+        headers: getApiHeaders(),
+        credentials: 'same-origin',
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(json?.error || 'Failed to complete stock transfer');
+        return;
+      }
+      toast.success('Stock transfer accepted & completed! Inventory updated.');
+      setDetailTransfer(null);
+      await refreshData();
+    } catch (err: any) {
+      toast.error(err?.message || 'Error completing transfer');
+    } finally {
+      setProcessingActionId(null);
+    }
+  };
+
+  const handleRejectTransfer = async (transferId: string) => {
+    if (processingActionId) return;
+    setProcessingActionId(transferId);
+    try {
+      const res = await fetch(`/api/rest/v1/stock-transfers/${transferId}/reject`, {
+        method: 'POST',
+        headers: getApiHeaders(),
+        credentials: 'same-origin',
+        body: JSON.stringify({ reason: 'Rejected by destination store' }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(json?.error || 'Failed to reject stock transfer');
+        return;
+      }
+      toast.success('Stock transfer rejected.');
+      setDetailTransfer(null);
+      await refreshData();
+    } catch (err: any) {
+      toast.error(err?.message || 'Error rejecting transfer');
+    } finally {
+      setProcessingActionId(null);
+    }
+  };
 
   const otherStores = stores.filter(s => s.id !== currentStore?.id);
 
@@ -81,6 +157,7 @@ export default function StockTransfersPage() {
      const statusConfig: Record<string, { bg: string, text: string, border: string, icon: any }> = { 
         pending: { bg: 'bg-warning/10', text: 'text-warning', border: 'border-warning/20', icon: Clock }, 
         approved: { bg: 'bg-info/10', text: 'text-info', border: 'border-info/20', icon: ShieldAlert }, 
+        completed: { bg: 'bg-success/10', text: 'text-success', border: 'border-success/20', icon: CheckCircle2 }, 
         received: { bg: 'bg-success/10', text: 'text-success', border: 'border-success/20', icon: CheckCircle2 }, 
         rejected: { bg: 'bg-destructive/10', text: 'text-destructive', border: 'border-destructive/20', icon: X } 
      };
@@ -155,12 +232,15 @@ export default function StockTransfersPage() {
                     <th className="px-6 py-5 text-[11px] font-bold text-muted-foreground  capitalize tracking-widest text-center">Direction</th>
                     <th className="px-6 py-5 text-[11px] font-bold text-muted-foreground  capitalize tracking-widest">Destination Store</th>
                     <th className="px-6 py-5 text-[11px] font-bold text-muted-foreground  capitalize tracking-widest text-center">Status</th>
+                    <th className="px-6 py-5 text-[11px] font-bold text-muted-foreground  capitalize tracking-widest text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/50">
                   {stockTransfers.map(st => {
                     const source = stores.find(s => s.id === st.source_store_id);
                     const dest = stores.find(s => s.id === st.destination_store_id);
+                    const isDestinationPending = st.status === 'pending' && st.destination_store_id === currentStore?.id;
+                    const isBusy = processingActionId === st.id;
                     return (
                       <tr key={st.id} className="hover:bg-muted/30 transition-colors group">
                         <td className="px-6 py-5">
@@ -200,6 +280,34 @@ export default function StockTransfersPage() {
                         <td className="px-6 py-5 text-center">
                           {getStatusBadge(st.status)}
                         </td>
+                        <td className="px-6 py-5 text-right">
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <button
+                              onClick={() => openDetails(st)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-muted hover:bg-accent text-foreground text-xs font-bold transition-colors"
+                            >
+                              <Eye size={13} /> View Details
+                            </button>
+                            {isDestinationPending && (
+                              <>
+                                <button
+                                  onClick={() => handleAcceptTransfer(st.id)}
+                                  disabled={isBusy}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors disabled:opacity-50"
+                                >
+                                  <Check size={13} /> {isBusy ? 'Completing...' : 'Accept & Complete'}
+                                </button>
+                                <button
+                                  onClick={() => handleRejectTransfer(st.id)}
+                                  disabled={isBusy}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-destructive/10 hover:bg-destructive/20 text-destructive text-xs font-bold transition-colors disabled:opacity-50"
+                                >
+                                  <X size={13} /> Reject
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
                       </tr>
                     );
                   })}
@@ -234,6 +342,33 @@ export default function StockTransfersPage() {
                               <span className="block text-[10px] font-bold text-primary/70  capitalize tracking-widest mb-1">To</span>
                               <span className="font-bold text-sm text-primary truncate block">{dest?.store_name || 'Unknown'}</span>
                            </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2 mt-4 pt-3 border-t border-border/50">
+                           <button
+                             onClick={() => openDetails(st)}
+                             className="flex-1 py-2 px-3 rounded-xl bg-muted text-foreground text-xs font-bold flex items-center justify-center gap-1.5"
+                           >
+                             <Eye size={13} /> View Details
+                           </button>
+                           {st.status === 'pending' && st.destination_store_id === currentStore?.id && (
+                             <>
+                               <button
+                                 onClick={() => handleAcceptTransfer(st.id)}
+                                 disabled={processingActionId === st.id}
+                                 className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                               >
+                                 <Check size={13} /> Accept & Complete
+                               </button>
+                               <button
+                                 onClick={() => handleRejectTransfer(st.id)}
+                                 disabled={processingActionId === st.id}
+                                 className="py-2 px-3 rounded-xl bg-destructive/10 text-destructive text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                               >
+                                 <X size={13} /> Reject
+                               </button>
+                             </>
+                           )}
                         </div>
                      </div>
                   );
@@ -413,6 +548,90 @@ export default function StockTransfersPage() {
               </button>
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* Transfer Details Modal */}
+      {detailTransfer && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200" onClick={() => setDetailTransfer(null)}>
+          <div className="w-full max-w-xl bg-card rounded-2xl sm:rounded-3xl border border-border shadow-2xl overflow-hidden flex flex-col max-h-[90vh]" onClick={e => e.stopPropagation()}>
+            <div className="flex justify-between items-center px-6 py-5 border-b border-border bg-muted/10">
+              <div className="flex items-center gap-2.5">
+                <ArrowRightLeft size={18} className="text-primary" />
+                <h3 className="text-lg font-bold text-foreground">Transfer Details</h3>
+                {getStatusBadge(detailTransfer.status)}
+              </div>
+              <button
+                onClick={() => setDetailTransfer(null)}
+                className="w-8 h-8 rounded-full bg-background border border-border flex items-center justify-center text-muted-foreground hover:text-foreground"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-5">
+              <div className="grid grid-cols-2 gap-4 bg-muted/20 p-4 rounded-2xl border border-border/50 text-sm">
+                <div>
+                  <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block">Source Store</span>
+                  <span className="font-bold text-foreground">{stores.find(s => s.id === detailTransfer.source_store_id)?.store_name || 'Unknown'}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block">Destination Store</span>
+                  <span className="font-bold text-foreground">{stores.find(s => s.id === detailTransfer.destination_store_id)?.store_name || 'Unknown'}</span>
+                </div>
+              </div>
+
+              <div>
+                <h4 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-3">Transferred Items</h4>
+                {loadingDetails ? (
+                  <div className="py-8 text-center text-sm text-muted-foreground">Loading items...</div>
+                ) : detailItems.length === 0 ? (
+                  <div className="py-8 text-center text-sm text-muted-foreground">No items found for this transfer.</div>
+                ) : (
+                  <div className="space-y-2">
+                    {detailItems.map((di: any) => (
+                      <div key={di.id} className="flex items-center justify-between p-3.5 rounded-xl bg-muted/20 border border-border/60">
+                        <div>
+                          <p className="text-sm font-bold text-foreground">{di.item_name || 'Item'}</p>
+                          <p className="text-xs text-muted-foreground">{di.item_code || ''} {di.barcode ? `• ${di.barcode}` : ''}</p>
+                        </div>
+                        <span className="text-sm font-black text-primary bg-primary/10 px-3 py-1 rounded-lg">
+                          Qty: {di.quantity}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="p-4 sm:p-6 border-t border-border bg-muted/10 flex flex-wrap gap-3 justify-end">
+              <button
+                onClick={() => setDetailTransfer(null)}
+                className="px-5 py-2.5 rounded-xl bg-muted text-foreground text-sm font-bold hover:bg-accent transition-colors"
+              >
+                Close
+              </button>
+              {detailTransfer.status === 'pending' && detailTransfer.destination_store_id === currentStore?.id && (
+                <>
+                  <button
+                    onClick={() => handleRejectTransfer(detailTransfer.id)}
+                    disabled={processingActionId === detailTransfer.id}
+                    className="px-5 py-2.5 rounded-xl bg-destructive/10 text-destructive hover:bg-destructive/20 text-sm font-bold transition-colors disabled:opacity-50"
+                  >
+                    Reject
+                  </button>
+                  <button
+                    onClick={() => handleAcceptTransfer(detailTransfer.id)}
+                    disabled={processingActionId === detailTransfer.id}
+                    className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold transition-colors disabled:opacity-50"
+                  >
+                    {processingActionId === detailTransfer.id ? 'Completing...' : 'Accept & Complete Transfer'}
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </div>
       )}

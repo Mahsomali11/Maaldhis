@@ -1,9 +1,9 @@
 import { useState, useEffect } from 'react';
-import { Mail, CheckCircle2, MapPinned, ArrowRight, ArrowLeft, ShieldCheck, RefreshCw } from 'lucide-react';
+import { Mail, CheckCircle2, MapPinned, ArrowRight, ArrowLeft, ShieldCheck, RefreshCw, Crown } from 'lucide-react';
 import PhoneInput, { COUNTRY_CODES, useGeoCountry, getInternationalPhone, type CountryCode } from '@/components/PhoneInput';
-import { useForm, Head, Link } from '@inertiajs/react';
+import { useForm, Head, Link, usePage } from '@inertiajs/react';
 import { toast } from 'sonner';
-import { isValidEmail, normalizeEmail } from '@/lib/validation';
+import { isValidEmail, isValidPhone, normalizeEmail } from '@/lib/validation';
 import { getCsrfToken } from '@/context/AppContext';
 import { useBusinessModels } from '@/hooks/useBusinessModels';
 
@@ -20,6 +20,11 @@ function maskEmailDisplay(email: string): string {
 }
 
 export default function SignupPage() {
+  const { props } = usePage<any>();
+  const availablePlans: any[] = Array.isArray(props?.plans)
+    ? props.plans.filter((p: any) => !['trial', 'free'].includes(String(p.name || '').toLowerCase()))
+    : [];
+  const [selectedPlanId, setSelectedPlanId] = useState<string>('trial');
   const [step, setStep] = useState(1);
   const totalSteps = 3;
   const { businessModels } = useBusinessModels();
@@ -106,9 +111,12 @@ export default function SignupPage() {
       setError('storeName', 'Store name is required.');
       return false;
     }
-    if (data.storePhone && data.storePhone.length !== selectedCountry.phoneLength) {
-      setPhoneError(`Phone number must contain exactly ${selectedCountry.phoneLength} digits for ${selectedCountry.country}.`);
-      return false;
+    if (data.storePhone) {
+      const fullPhone = getInternationalPhone(selectedCountry, data.storePhone);
+      if (data.storePhone.length !== selectedCountry.phoneLength || !isValidPhone(fullPhone)) {
+        setPhoneError(`Phone number must contain ${selectedCountry.phoneLength} digits for ${selectedCountry.country}.`);
+        return false;
+      }
     }
     setPhoneError('');
     return true;
@@ -288,6 +296,7 @@ export default function SignupPage() {
       email: cleanEmail,
       storePhone: internationalPhone,
       verification_token: verificationToken,
+      selected_plan_id: selectedPlanId,
     }));
 
     post('/signup-with-store', {
@@ -598,12 +607,61 @@ export default function SignupPage() {
                   </select>
                 </div>
 
-                <div className="bg-primary/5 border border-primary/20 rounded-md p-4 flex items-start gap-3 mt-4">
-                  <CheckCircle2 size={18} className="text-primary mt-0.5 shrink-0" />
-                  <div>
-                    <p className="text-sm font-semibold text-foreground">14-day free trial included</p>
-                    <p className="text-xs text-muted-foreground mt-1 leading-relaxed">Get full access to all POS features. No credit card required. Cancel anytime.</p>
-                  </div>
+                {/* Plan Packages + 14-Day Free Trial Selector */}
+                <div className="space-y-2.5 pt-2">
+                  <label className="text-xs font-bold text-muted-foreground capitalize tracking-wider flex items-center gap-1.5">
+                    <Crown size={13} className="text-primary" />
+                    <span>Choose Plan or Start 14-Day Free Trial</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPlanId('trial')}
+                    className={`w-full text-left rounded-md p-3.5 border transition-all flex items-start gap-3 ${
+                      selectedPlanId === 'trial'
+                        ? 'bg-primary/10 border-primary shadow-sm'
+                        : 'bg-card border-border hover:border-primary/40'
+                    }`}
+                  >
+                    <CheckCircle2 size={18} className={`mt-0.5 shrink-0 ${selectedPlanId === 'trial' ? 'text-primary' : 'text-muted-foreground'}`} />
+                    <div className="flex-1">
+                      <div className="flex items-center justify-between">
+                        <p className="text-sm font-bold text-foreground">Continue with 14-Day Free Trial</p>
+                        <span className="text-[11px] font-bold text-primary bg-primary/15 px-2 py-0.5 rounded-full">Free • 14 Days</span>
+                      </div>
+                      <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                        Generates an active 14-day trial license for your store immediately. No credit card required.
+                      </p>
+                    </div>
+                  </button>
+
+                  {availablePlans.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {availablePlans.map((plan: any) => {
+                        const isSelected = selectedPlanId === plan.id;
+                        return (
+                          <button
+                            key={plan.id}
+                            type="button"
+                            onClick={() => setSelectedPlanId(plan.id)}
+                            className={`text-left rounded-md p-3 border transition-all ${
+                              isSelected
+                                ? 'bg-primary/10 border-primary shadow-sm'
+                                : 'bg-card border-border hover:border-primary/40'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-foreground capitalize truncate">{plan.name}</span>
+                              <span className="text-xs font-black text-primary">${Number(plan.monthly_price || 0).toFixed(0)}/mo</span>
+                            </div>
+                            <p className="text-[11px] text-muted-foreground mt-1">
+                              Up to {plan.max_users || 5} users • {plan.max_devices || 2} devices
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex gap-3 pt-4">

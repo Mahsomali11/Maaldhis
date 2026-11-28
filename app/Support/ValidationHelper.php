@@ -73,5 +73,54 @@ class ValidationHelper
 
         return $rules;
     }
+
+    /**
+     * Normalize a phone number by trimming and stripping spaces/hyphens/parentheses.
+     */
+    public static function normalizePhone(?string $phone): string
+    {
+        $trimmed = trim((string) ($phone ?? ''));
+        if ($trimmed === '') {
+            return '';
+        }
+        return preg_replace('/[\s\-()]+/', '', $trimmed) ?? $trimmed;
+    }
+
+    /**
+     * Strictly validate a phone number: optional leading '+' followed by 7 to 15 digits only.
+     * Rejects letters (e.g. 'H', 'a', 's') or non-numeric characters.
+     */
+    public static function isValidPhone(?string $phone): bool
+    {
+        $trimmed = trim((string) ($phone ?? ''));
+        if ($trimmed === '') {
+            return false;
+        }
+        if (!preg_match('/^\+?[0-9\s\-()]+$/', $trimmed)) {
+            return false;
+        }
+        $compact = self::normalizePhone($trimmed);
+        return (bool) preg_match('/^\+?\d{7,15}$/', $compact);
+    }
+
+    /**
+     * Build Laravel validation rules enforcing digits-only phone numbers (optional leading '+', 7-15 digits).
+     */
+    public static function phoneRules(bool $required = false): array
+    {
+        return [
+            $required ? 'required' : 'nullable',
+            'string',
+            'max:25',
+            function (string $attribute, mixed $value, \Closure $fail): void {
+                if ($value === null || trim((string) $value) === '') {
+                    return;
+                }
+                if (!self::isValidPhone((string) $value)) {
+                    $fail('Phone number must contain only digits (7–15 digits, optional leading +).');
+                }
+            },
+        ];
+    }
 }
 

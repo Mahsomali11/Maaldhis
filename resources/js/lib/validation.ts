@@ -29,3 +29,36 @@ export function isValidEmail(email: string): boolean {
   return DOMAIN_TLD_REGEX.test(domain);
 }
 
+/**
+ * Normalize phone by removing spaces, hyphens, and parentheses.
+ */
+export function normalizePhone(phone: string): string {
+  return String(phone ?? '').trim().replace(/[\s\-()]+/g, '');
+}
+
+/**
+ * Strictly validate phone numbers: optional leading '+' followed by 7-15 digits only.
+ * Rejects letters (e.g. 'H', 'a', 's') and other non-numeric characters.
+ */
+export function isValidPhone(phone: string): boolean {
+  const trimmed = String(phone ?? '').trim();
+  if (!trimmed) return false;
+  if (!/^\+?[0-9\s\-()]+$/.test(trimmed)) return false;
+  const compact = normalizePhone(trimmed);
+  return /^\+?\d{7,15}$/.test(compact);
+}
+
+/**
+ * Restrict phone input to digits, optional leading '+', spaces, hyphens, and parentheses.
+ */
+export function sanitizePhoneInput(value: string): string {
+  const cleaned = String(value ?? '').replace(/[^0-9+\s\-()]/g, '');
+  // Keep '+' only at the very start if present
+  if (cleaned.includes('+')) {
+    const startsWithPlus = cleaned.trimStart().startsWith('+');
+    const withoutPlus = cleaned.replace(/\+/g, '');
+    return startsWithPlus ? `+${withoutPlus}` : withoutPlus;
+  }
+  return cleaned;
+}
+

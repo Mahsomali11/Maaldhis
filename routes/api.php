@@ -60,6 +60,17 @@ Route::middleware(['auth:sanctum'])->group(function () {
     // Create staff user
     Route::post('/auth/v1/create-staff', [AuthController::class, 'createStaff']);
     Route::post('/auth/v1/update-staff-password', [AuthController::class, 'updateStaffPassword']);
+    Route::post('/auth/v1/transfer-staff/{id}', [AuthController::class, 'transferStaff']);
+
+    // Store creation policy (per-user multi-store allowance & mode)
+    Route::get('/store-creation-policy', function (Request $request) {
+        return response()->json(\App\Support\StoreAccessHelper::getStoreCreationPolicy($request->user()));
+    });
+
+    // Stock Transfer Details & Completion Workflow
+    Route::get('/rest/v1/stock-transfers/{id}/details', [\App\Http\Controllers\StockTransferController::class, 'details']);
+    Route::post('/rest/v1/stock-transfers/{id}/accept', [\App\Http\Controllers\StockTransferController::class, 'accept']);
+    Route::post('/rest/v1/stock-transfers/{id}/reject', [\App\Http\Controllers\StockTransferController::class, 'reject']);
 
     // Process Return, Purchase, Transfers, and Expense Reversals
     Route::post('/rest/v1/process-return', [\App\Http\Controllers\ReturnController::class, 'processReturn']);
@@ -284,6 +295,39 @@ Route::middleware(['auth:sanctum'])->group(function () {
             Route::post('/business-models', [\App\Http\Controllers\Admin\AdminBusinessModelController::class, 'store']);
             Route::patch('/business-models/{id}', [\App\Http\Controllers\Admin\AdminBusinessModelController::class, 'update']);
             Route::delete('/business-models/{id}', [\App\Http\Controllers\Admin\AdminBusinessModelController::class, 'destroy']);
+
+            Route::post('/users/{id}/multi-store-policy', function (Request $request, string $id) {
+                $targetUser = \App\Models\User::findOrFail($id);
+
+                $isUnlimited = filter_var(
+                    $request->input('is_unlimited_stores', false),
+                    FILTER_VALIDATE_BOOLEAN
+                );
+                $request->merge([
+                    'is_unlimited_stores' => $isUnlimited,
+                ]);
+
+                $validated = $request->validate([
+                    'max_stores_override' => 'nullable|integer|min:1|max:500',
+                    'is_unlimited_stores' => 'sometimes|boolean',
+                    'multi_store_mode' => 'required|in:branch_only,independent',
+                ]);
+
+                $unlimitedFlag = (bool) ($validated['is_unlimited_stores'] ?? $isUnlimited);
+
+                $targetUser->update([
+                    'max_stores_override' => $unlimitedFlag ? null : ($validated['max_stores_override'] ?? 1),
+                    'is_unlimited_stores' => $unlimitedFlag,
+                    'multi_store_mode' => $validated['multi_store_mode'],
+                ]);
+
+                \App\Support\PerformanceCache::forgetUserAccessContext((string) $targetUser->id);
+
+                return response()->json([
+                    'success' => true,
+                    'user' => $targetUser->fresh(),
+                ]);
+            });
         });
         
         Route::post('/upload-image', function (Request $request) {

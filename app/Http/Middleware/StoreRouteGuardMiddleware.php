@@ -52,6 +52,37 @@ class StoreRouteGuardMiddleware
             return $next($request);
         }
 
+        // Strict License Enforcement: block stores with No License or Expired/Suspended/Cancelled license
+        $licenseBypassPaths = [
+            '/license-blocked',
+            '/upgrade',
+            '/create-store',
+            '/select-store',
+            '/profile',
+            '/help',
+            '/learning-center',
+            '/logout',
+        ];
+        if (!in_array($path, $licenseBypassPaths, true)) {
+            $licCtx = PerformanceCache::getStoreLicenseContext((string) $activeStore->id);
+            $licStatus = strtolower((string) ($licCtx['status'] ?? 'none'));
+            $daysLeft = $licCtx['days_remaining'] ?? -1;
+            $isLicValid = $licCtx
+                && !empty($licCtx['has_license'])
+                && $licStatus === 'active'
+                && (int) $daysLeft >= 0;
+
+            if (!$isLicValid) {
+                if ($request->expectsJson()) {
+                    return response()->json([
+                        'error' => 'Your store license is missing or expired. Please renew or upgrade your plan to continue.',
+                        'redirect' => '/license-blocked',
+                    ], 403);
+                }
+                return redirect('/license-blocked');
+            }
+        }
+
         // Handle generic /dashboard landing route strictly:
         if ($path === '/dashboard' || $path === '/') {
             $landingRoute = StoreAccessHelper::getLandingRouteForStore($activeStore);

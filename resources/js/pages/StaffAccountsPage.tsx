@@ -2,10 +2,11 @@ import { useState, useEffect } from 'react';
 import { router, usePage } from '@inertiajs/react';
 import PageHeader from '@/components/PageHeader';
 import { useApp } from '@/context/AppContext';
-import { Trash2, UserPlus, X, Pencil, Plus, Search, ShieldAlert, BadgeCheck, LayoutGrid, Eye, Stethoscope, Calendar, Receipt, Pill, ShoppingCart, UserCheck } from 'lucide-react';
+import { Trash2, UserPlus, X, Pencil, Plus, Search, ShieldAlert, BadgeCheck, LayoutGrid, Eye, Stethoscope, Calendar, Receipt, Pill, ShoppingCart, UserCheck, ArrowRightLeft } from 'lucide-react';
 import StaffActivityDashboard from '@/components/StaffActivityDashboard';
 import { toast } from 'sonner';
 import { isValidEmail, normalizeEmail } from '@/lib/validation';
+import { getApiHeaders } from '@/api';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -18,7 +19,7 @@ import {
 } from '@/components/ui/alert-dialog';
 
 export default function StaffAccountsPage() {
-  const { staffAccounts, addStaffAccount, deleteStaffAccount, updateStaffAccount, currentStore, stores, user } = useApp();
+  const { staffAccounts, addStaffAccount, deleteStaffAccount, updateStaffAccount, currentStore, stores, user, refreshData } = useApp();
   const { props } = usePage<any>();
   const pageAuthUser = props?.auth?.user;
   const navigate = (url: string) => router.visit(url);
@@ -63,6 +64,46 @@ export default function StaffAccountsPage() {
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [viewingStaffId, setViewingStaffId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [transferTarget, setTransferTarget] = useState<typeof staffAccounts[0] | null>(null);
+  const [transferStoreId, setTransferStoreId] = useState('');
+  const [transferring, setTransferring] = useState(false);
+
+  const openTransferModal = (staff: typeof staffAccounts[0]) => {
+    const otherStores = stores.filter(s => s.id !== staff.store_id);
+    if (otherStores.length === 0) {
+      toast.error('You need at least one other owned store to transfer staff.');
+      return;
+    }
+    setTransferTarget(staff);
+    setTransferStoreId(otherStores[0].id);
+  };
+
+  const handleTransferStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!transferTarget || !transferStoreId || transferring) return;
+    setTransferring(true);
+    try {
+      const res = await fetch(`/api/auth/v1/transfer-staff/${transferTarget.id}`, {
+        method: 'POST',
+        headers: getApiHeaders(),
+        credentials: 'same-origin',
+        body: JSON.stringify({ target_store_id: transferStoreId }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(json?.error || json?.message || 'Failed to transfer staff');
+        return;
+      }
+      toast.success(`${transferTarget.full_name} transferred successfully!`);
+      setTransferTarget(null);
+      setTransferStoreId('');
+      await refreshData();
+    } catch (err: any) {
+      toast.error(err?.message || 'Network error transferring staff');
+    } finally {
+      setTransferring(false);
+    }
+  };
 
   useEffect(() => {
     if (!showRetailActivityView && viewingStaffId) {
@@ -378,6 +419,15 @@ export default function StaffAccountsPage() {
                             )}
                             {!isSelf && (
                               <>
+                                {userRole === 'owner' && stores.length > 1 && (
+                                  <button
+                                    onClick={() => openTransferModal(staff)}
+                                    className="w-10 h-10 rounded-xl bg-muted text-muted-foreground hover:text-primary hover:bg-primary/10 flex items-center justify-center transition-colors"
+                                    title="Transfer Staff to Another Store"
+                                  >
+                                    <ArrowRightLeft size={16} />
+                                  </button>
+                                )}
                                 <button 
                                   onClick={() => openEdit(staff)} 
                                   className="w-10 h-10 rounded-xl bg-muted text-muted-foreground hover:text-primary hover:bg-primary/10 flex items-center justify-center transition-colors"
@@ -450,6 +500,14 @@ export default function StaffAccountsPage() {
                           )}
                           {!isSelf && (
                             <>
+                              {userRole === 'owner' && stores.length > 1 && (
+                                <button 
+                                  onClick={() => openTransferModal(staff)} 
+                                  className="flex-1 py-2.5 rounded-xl bg-primary/10 text-primary hover:bg-primary/20 text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                                >
+                                  <ArrowRightLeft size={14} /> Transfer
+                                </button>
+                              )}
                               <button 
                                 onClick={() => openEdit(staff)} 
                                 className="flex-1 py-2.5 rounded-xl bg-muted text-foreground hover:bg-accent text-xs font-bold flex items-center justify-center gap-2 transition-colors"
@@ -664,6 +722,49 @@ export default function StaffAccountsPage() {
                   className="flex-1 py-3 rounded-xl bg-primary text-primary-foreground text-sm font-bold hover:opacity-90 transition-opacity shadow-sm capitalize"
                 >
                   {editingId ? 'Save Changes' : 'Create Staff'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Transfer Staff Modal */}
+      {transferTarget && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setTransferTarget(null)}>
+          <div className="w-full max-w-md bg-card rounded-2xl border border-border shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
+            <div className="flex justify-between items-center px-6 py-4 border-b border-border bg-muted/10">
+              <h3 className="text-base font-bold text-foreground flex items-center gap-2">
+                <ArrowRightLeft size={16} className="text-primary" /> Transfer Staff Member
+              </h3>
+              <button onClick={() => setTransferTarget(null)} className="w-8 h-8 rounded-full bg-background border border-border flex items-center justify-center text-muted-foreground">
+                <X size={15} />
+              </button>
+            </div>
+            <form onSubmit={handleTransferStaff} className="p-6 space-y-4">
+              <div className="bg-muted/30 border border-border rounded-xl p-3 text-sm">
+                <p className="font-bold text-foreground">{transferTarget.full_name}</p>
+                <p className="text-xs text-muted-foreground">{transferTarget.email} • Current Store: {currentStore?.store_name}</p>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Destination Store</label>
+                <select
+                  value={transferStoreId}
+                  onChange={e => setTransferStoreId(e.target.value)}
+                  className="w-full px-3 h-11 rounded-xl border border-input bg-background text-sm font-medium text-foreground"
+                  required
+                >
+                  {stores.filter(s => s.id !== transferTarget.store_id).map(s => (
+                    <option key={s.id} value={s.id}>{s.store_name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex justify-end gap-3 pt-2">
+                <button type="button" onClick={() => setTransferTarget(null)} className="px-4 py-2 rounded-xl bg-muted text-foreground text-sm font-bold">
+                  Cancel
+                </button>
+                <button type="submit" disabled={transferring} className="px-5 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-bold disabled:opacity-50">
+                  {transferring ? 'Transferring...' : 'Confirm Transfer'}
                 </button>
               </div>
             </form>

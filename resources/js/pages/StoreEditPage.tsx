@@ -6,6 +6,7 @@ import StoreLogoUpload from '@/components/StoreLogoUpload';
 import { toast } from 'sonner';
 import { Save, Store, MapPin, Phone, Receipt, Info, Lock } from 'lucide-react';
 import { useBusinessModels } from '@/hooks/useBusinessModels';
+import { isValidPhone, normalizePhone, sanitizePhoneInput } from '@/lib/validation';
 
 export default function StoreEditPage() {
   const { currentStore, updateStore, user } = useApp();
@@ -41,17 +42,21 @@ export default function StoreEditPage() {
   const [saving, setSaving] = useState(false);
 
   const handleSave = async () => {
-    if (!name || !location || !phone) {
+    if (!name.trim() || !location.trim() || !phone.trim()) {
       toast.error('Please fill in all required fields');
+      return;
+    }
+    if (!isValidPhone(phone)) {
+      toast.error('Phone number must contain only digits (7–15 digits, optional leading +).');
       return;
     }
     
     setSaving(true);
     if (currentStore) {
       await updateStore(currentStore.id, {
-        store_name: name,
-        location,
-        phone,
+        store_name: name.trim(),
+        location: location.trim(),
+        phone: normalizePhone(phone),
         logo_url: logoUrl,
         show_logo_on_receipt: showLogoOnReceipt,
         receipt_thank_you_message: thankYouMessage,
@@ -149,8 +154,11 @@ export default function StoreEditPage() {
                   <div className="space-y-2">
                     <label className="text-xs font-bold text-muted-foreground  capitalize tracking-wider">Contact Phone <span className="text-destructive">*</span></label>
                     <input 
+                      type="tel"
+                      inputMode="tel"
                       value={phone} 
-                      onChange={e => setPhone(e.target.value)}
+                      onChange={e => setPhone(sanitizePhoneInput(e.target.value))}
+                      placeholder="e.g. +252612345678"
                       className="w-full px-4 h-11 rounded-md border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-all shadow-sm" 
                       required 
                     />

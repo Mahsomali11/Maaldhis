@@ -4,29 +4,52 @@ import { useApp } from '@/context/AppContext';
 import { api as apiClient } from '@/api';
 import PageHeader from '@/components/PageHeader';
 import { toast } from 'sonner';
-import { Store, MapPin, Phone, Globe, DollarSign, Ban, ShieldCheck, ArrowLeft, CheckCircle2 } from 'lucide-react';
+import { Store, MapPin, Phone, Globe, DollarSign, Ban, ShieldCheck, ArrowLeft, CheckCircle2, Lock } from 'lucide-react';
 import { getExchangeRates } from '@/lib/currency';
 import { useBusinessModels } from '@/hooks/useBusinessModels';
+import { isValidPhone, normalizePhone, sanitizePhoneInput } from '@/lib/validation';
+
+interface StoreCreationPolicy {
+  allowed: boolean;
+  reason?: string | null;
+  current_count: number;
+  max_stores: number | null;
+  is_unlimited: boolean;
+  multi_store_mode: 'branch_only' | 'independent';
+  first_store_name?: string | null;
+  first_business_type?: string | null;
+  first_has_pharmacy_module?: boolean;
+}
 
 export default function CreateStorePage() {
   const { businessModels, getModel } = useBusinessModels();
   const [storeName, setStoreName] = useState('');
+  const [branchSuffix, setBranchSuffix] = useState(' - Branch 2');
   const [location, setLocation] = useState('');
   const [phone, setPhone] = useState('');
+  const [phoneError, setPhoneError] = useState('');
   const [country, setCountry] = useState('');
   const [currency, setCurrency] = useState('KES');
   const [businessType, setBusinessType] = useState<string>('standard_retail');
   const [currencies, setCurrencies] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [blocked, setBlocked] = useState<string | null>(null);
+  const [policy, setPolicy] = useState<StoreCreationPolicy | null>(null);
   const { addStore, user } = useApp();
   const navigate = (url: string, options?: any) => router.visit(url, options);
+
+  const isBranchOnlyMode = Boolean(
+    policy &&
+    policy.current_count >= 1 &&
+    policy.multi_store_mode === 'branch_only' &&
+    policy.first_store_name
+  );
 
   useEffect(() => {
     getExchangeRates().then(setCurrencies);
   }, []);
 
-  // Check store creation limits on mount
+  // Check store creation limits & multi-store mode on mount
   useEffect(() => {
     if (!user?.id) return;
     (async () => {
@@ -34,9 +57,12 @@ export default function CreateStorePage() {
         _user_id: user.id,
       });
       if (!error && data && typeof data === 'object') {
-        const result = data as any;
+        const result = data as StoreCreationPolicy;
+        setPolicy(result);
         if (!result.allowed) {
-          setBlocked(result.reason);
+          setBlocked(result.reason || 'Store limit reached.');
+        } else if (result.current_count >= 1 && result.multi_store_mode === 'branch_only' && result.first_business_type) {
+          setBusinessType(result.first_business_type);
         }
       }
     })();
@@ -46,29 +72,49 @@ export default function CreateStorePage() {
     e.preventDefault();
     if (!user?.id) { toast.error('You must be logged in to create a store'); return; }
 
+    if (!isValidPhone(phone)) {
+      const msg = 'Phone number must contain only digits (7–15 digits, optional leading +).';
+      setPhoneError(msg);
+      toast.error(msg);
+      return;
+    }
+    setPhoneError('');
+
+    const finalStoreName = isBranchOnlyMode && policy?.first_store_name
+      ? `${policy.first_store_name}${branchSuffix.startsWith(' ') || branchSuffix.startsWith('-') ? '' : ' '}${branchSuffix}`.trim()
+      : storeName.trim();
+
+    if (!finalStoreName || (isBranchOnlyMode && finalStoreName === policy?.first_store_name?.trim())) {
+      toast.error(isBranchOnlyMode ? 'Please enter a branch suffix (e.g. - Branch 2).' : 'Store name is required.');
+      return;
+    }
+
     // Double-check server-side before creating
     const { data: check } = await apiClient.rpc('check_store_creation_allowed', { _user_id: user.id });
-    const checkResult = check as any;
+    const checkResult = check as StoreCreationPolicy | null;
     if (checkResult && !checkResult.allowed) {
-      toast.error(checkResult.reason);
-      setBlocked(checkResult.reason);
+      toast.error(checkResult.reason || 'Store creation limit reached.');
+      setBlocked(checkResult.reason || 'Store creation limit reached.');
       return;
     }
 
     setLoading(true);
     try {
       const selectedCurrency = currencies.find(c => c.currency_code === currency);
-      const selectedModel = getModel(businessType);
-      const isPharmacyModel = businessType === 'pharmacy' || Boolean(selectedModel?.has_pharmacy_module);
-      const isDentalModel = businessType === 'dental_clinic' || businessType === 'dental';
+      const effectiveBusinessType = isBranchOnlyMode && policy?.first_business_type
+        ? policy.first_business_type
+        : businessType;
+      const selectedModel = getModel(effectiveBusinessType);
+      const isPharmacyModel = effectiveBusinessType === 'pharmacy' || Boolean(selectedModel?.has_pharmacy_module);
+      const isDentalModel = effectiveBusinessType === 'dental_clinic' || effectiveBusinessType === 'dental';
       const store = {
         owner_user_id: user.id,
-        store_name: storeName,
-        location,
-        phone,
+        store_name: finalStoreName,
+        location: location.trim(),
+        phone: normalizePhone(phone),
         currency: selectedCurrency?.currency_symbol || currency,
-        country,
-        business_type: businessType,
+        country: country.trim(),
+        business_type: effectiveBusinessType,
         has_pharmacy_module: isPharmacyModel,
       };
       const newStore = await addStore(store as any);
@@ -144,15 +190,46 @@ export default function CreateStorePage() {
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                     <div className="space-y-2 md:col-span-2">
-                      <label className="text-[11px] font-bold text-muted-foreground  capitalize tracking-widest">Store Name <span className="text-destructive">*</span></label>
-                      <input 
-                        value={storeName} 
-                        onChange={e => setStoreName(e.target.value)} 
-                        placeholder="e.g. Downtown Supermarket"
-                        className="w-full px-5 h-14 rounded-2xl border-2 border-border bg-background text-base font-medium text-foreground focus:outline-none focus:ring-0 focus:border-primary transition-all shadow-sm" 
-                        required 
-                        disabled={loading} 
-                      />
+                      <div className="flex items-center justify-between">
+                        <label className="text-[11px] font-bold text-muted-foreground capitalize tracking-widest">
+                          {isBranchOnlyMode ? 'Branch Store Name' : 'Store Name'} <span className="text-destructive">*</span>
+                        </label>
+                        {isBranchOnlyMode && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2.5 py-0.5 rounded-full">
+                            <Lock size={10} /> Branch / Same-Brand Mode
+                          </span>
+                        )}
+                      </div>
+                      {isBranchOnlyMode && policy?.first_store_name ? (
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <div className="px-4 h-14 rounded-2xl border-2 border-border bg-muted/40 text-base font-bold text-muted-foreground flex items-center gap-2 shrink-0">
+                            <Lock size={14} className="text-muted-foreground" />
+                            <span>{policy.first_store_name}</span>
+                          </div>
+                          <input
+                            value={branchSuffix}
+                            onChange={e => setBranchSuffix(e.target.value)}
+                            placeholder="e.g. - Branch 2"
+                            className="flex-1 px-5 h-14 rounded-2xl border-2 border-border bg-background text-base font-medium text-foreground focus:outline-none focus:ring-0 focus:border-primary transition-all shadow-sm"
+                            required
+                            disabled={loading}
+                          />
+                        </div>
+                      ) : (
+                        <input 
+                          value={storeName} 
+                          onChange={e => setStoreName(e.target.value)} 
+                          placeholder="e.g. Downtown Supermarket"
+                          className="w-full px-5 h-14 rounded-2xl border-2 border-border bg-background text-base font-medium text-foreground focus:outline-none focus:ring-0 focus:border-primary transition-all shadow-sm" 
+                          required 
+                          disabled={loading} 
+                        />
+                      )}
+                      {isBranchOnlyMode && policy?.first_store_name && (
+                        <p className="text-xs font-medium text-muted-foreground pl-2">
+                          Full branch name: <span className="font-bold text-foreground">{`${policy.first_store_name}${branchSuffix.startsWith(' ') || branchSuffix.startsWith('-') ? '' : ' '}${branchSuffix}`}</span>
+                        </p>
+                      )}
                     </div>
 
                     <div className="space-y-2">
@@ -170,23 +247,38 @@ export default function CreateStorePage() {
                     <div className="space-y-2">
                       <label className="text-[11px] font-bold text-muted-foreground  capitalize tracking-widest">Business Phone <span className="text-destructive">*</span></label>
                       <input 
+                        type="tel"
+                        inputMode="tel"
                         value={phone} 
-                        onChange={e => setPhone(e.target.value)} 
-                        placeholder="e.g. +25261..."
-                        className="w-full px-5 h-14 rounded-2xl border-2 border-border bg-background text-base font-medium text-foreground focus:outline-none focus:ring-0 focus:border-primary transition-all shadow-sm" 
+                        onChange={e => {
+                          setPhone(sanitizePhoneInput(e.target.value));
+                          if (phoneError) setPhoneError('');
+                        }} 
+                        placeholder="e.g. +252612345678"
+                        className={`w-full px-5 h-14 rounded-2xl border-2 ${phoneError ? 'border-destructive' : 'border-border'} bg-background text-base font-medium text-foreground focus:outline-none focus:ring-0 focus:border-primary transition-all shadow-sm`} 
                         required 
                         disabled={loading} 
                       />
+                      {phoneError && (
+                        <p className="text-xs font-medium text-destructive pl-2">{phoneError}</p>
+                      )}
                     </div>
 
                     <div className="space-y-2 md:col-span-2">
-                      <label className="text-[11px] font-bold text-muted-foreground capitalize tracking-widest">Business Type / Module <span className="text-destructive">*</span></label>
+                      <div className="flex items-center justify-between">
+                        <label className="text-[11px] font-bold text-muted-foreground capitalize tracking-widest">Business Type / Module <span className="text-destructive">*</span></label>
+                        {isBranchOnlyMode && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2.5 py-0.5 rounded-full">
+                            <Lock size={10} /> Locked to Primary Store
+                          </span>
+                        )}
+                      </div>
                       <select
                         value={businessType}
                         onChange={e => setBusinessType(e.target.value)}
-                        className="w-full px-5 h-14 rounded-2xl border-2 border-border bg-background text-base font-bold text-foreground focus:outline-none focus:ring-0 focus:border-primary transition-all shadow-sm"
+                        className="w-full px-5 h-14 rounded-2xl border-2 border-border bg-background text-base font-bold text-foreground focus:outline-none focus:ring-0 focus:border-primary transition-all shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
                         required
-                        disabled={loading}
+                        disabled={loading || isBranchOnlyMode}
                       >
                         {businessModels.map((model) => (
                           <option key={model.slug} value={model.slug}>
@@ -195,7 +287,9 @@ export default function CreateStorePage() {
                         ))}
                       </select>
                       <p className="text-xs font-medium text-muted-foreground mt-1 pl-2">
-                        {getModel(businessType)?.description || 'Configures this store with the selected business module.'}
+                        {isBranchOnlyMode
+                          ? 'Branch / Same-Brand Mode: Business type is locked to match your first store.'
+                          : (getModel(businessType)?.description || 'Configures this store with the selected business module.')}
                       </p>
                     </div>
                   </div>

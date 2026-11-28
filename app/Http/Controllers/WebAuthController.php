@@ -286,7 +286,9 @@ class WebAuthController extends Controller
         $request->validate([
             'email' => ValidationHelper::emailRules(true, 'unique:users,email'),
             'password' => 'required|min:6',
-            'storeName' => 'required',
+            'storeName' => 'required|string|max:255',
+            'storePhone' => ValidationHelper::phoneRules(false),
+            'phone' => ValidationHelper::phoneRules(false),
         ]);
 
         $sessionVerified = $request->session()->get('registration_verified_email');
@@ -327,12 +329,14 @@ class WebAuthController extends Controller
             $createdStore = \App\Models\Store::create([
                 'owner_user_id' => $createdUser->id,
                 'store_name' => $request->storeName,
-                'phone' => $request->storePhone ?? '',
+                'phone' => ValidationHelper::normalizePhone($request->storePhone ?? ''),
                 'location' => $request->storeLocation ?? '',
                 'currency' => $request->currency ?? 'KSh',
                 'business_type' => $businessType,
                 'has_pharmacy_module' => $hasPharmacyModule,
             ]);
+
+            StoreAccessHelper::createTrialLicenseForStore($createdStore, $createdUser);
 
             $verifiedRecord->delete();
 
@@ -348,6 +352,10 @@ class WebAuthController extends Controller
         StoreAccessHelper::resolveActiveStore($request, $user, $ctx);
 
         $targetRoute = StoreAccessHelper::getLandingRouteForStore($store);
+        $selectedPlanId = trim((string) $request->input('selected_plan_id', ''));
+        if ($selectedPlanId !== '' && $selectedPlanId !== 'trial') {
+            $targetRoute = '/upgrade?plan=' . urlencode($selectedPlanId);
+        }
         if ($request->header('X-Inertia')) {
             return Inertia::location($targetRoute);
         }

@@ -39,6 +39,24 @@ class StoreAccessHelper
             array_keys($ctx['staff_roles_by_store'] ?? [])
         ))));
 
+        $isOwnerOrAdmin = !empty($ctx['is_owner']) || !empty($ctx['is_admin']);
+
+        // Staff Isolation: Non-owner, non-admin staff accounts are strictly locked to their assigned store_id
+        if (!$isOwnerOrAdmin) {
+            $assignedId = $ctx['assigned_store_id'] ?? ($allowedStoreIds[0] ?? null);
+            $activeStore = $assignedId ? Store::find($assignedId) : null;
+            if ($activeStore) {
+                $request->attributes->set('resolved_active_store', $activeStore);
+                if ($request->hasSession()) {
+                    $request->session()->put('active_store_id', $activeStore->id);
+                }
+                try {
+                    cookie()->queue('active_store_id', $activeStore->id, 525600, '/', null, false, false);
+                } catch (\Throwable $_) {}
+            }
+            return $activeStore;
+        }
+
         $activeStore = null;
 
         if ($storeId && (in_array($storeId, $allowedStoreIds, true) || !empty($ctx['is_admin']))) {
@@ -329,6 +347,145 @@ class StoreAccessHelper
         }
 
         return true;
+    }
+
+    /**
+     * Evaluate per-user multi-store creation allowance and mode (default: 1 store per user).
+     */
+    public static function getStoreCreationPolicy(User $user): array
+    {
+        $ctx = PerformanceCache::getUserAccessContext((string) $user->id, $user->email ?? null);
+
+        // Staff users cannot create stores
+        if (empty($ctx['is_admin']) && empty($ctx['is_owner']) && !empty($ctx['assigned_store_id'])) {
+            return [
+                'allowed' => false,
+                'reason' => 'Staff accounts cannot create stores. Contact your store owner.',
+                'current_count' => 0,
+                'max_stores' => 0,
+                'is_unlimited' => false,
+                'multi_store_mode' => 'branch_only',
+                'first_store_name' => null,
+                'first_business_type' => null,
+                'first_has_pharmacy_module' => false,
+            ];
+        }
+
+        $ownedStores = Store::where('owner_user_id', $user->id)
+            ->orderBy('created_at', 'asc')
+            ->get(['id', 'store_name', 'business_type', 'has_pharmacy_module']);
+
+        $currentCount = $ownedStores->count();
+        $firstStore = $ownedStores->first();
+
+        $isAdmin = !empty($ctx['is_admin']);
+        $isUnlimited = $isAdmin || (bool) ($user->is_unlimited_stores ?? false);
+        $overrideMax = $user->max_stores_override !== null ? (int) $user->max_stores_override : null;
+        $maxStores = $isUnlimited ? null : (($overrideMax !== null && $overrideMax >= 1) ? $overrideMax : 1);
+        $mode = ($user->multi_store_mode === 'independent' || $isAdmin) ? 'independent' : 'branch_only';
+
+        // Default rule: 1 store for every new user; 2nd store requires Super Admin override or upgrade
+        $allowed = $currentCount === 0 || $isUnlimited || ($maxStores !== null && $currentCount < $maxStores);
+        $reason = null;
+        if (!$allowed) {
+            $reason = "Your account is limited to {$maxStores} store. Creating additional stores requires Super Admin authorization or an enterprise multi-store upgrade.";
+        }
+
+        return [
+            'allowed' => $allowed,
+            'reason' => $reason,
+            'current_count' => $currentCount,
+            'max_stores' => $maxStores,
+            'is_unlimited' => $isUnlimited,
+            'multi_store_mode' => $mode,
+            'first_store_name' => $firstStore?->store_name,
+            'first_business_type' => $firstStore?->business_type,
+            'first_has_pharmacy_module' => (bool) ($firstStore?->has_pharmacy_module ?? false),
+        ];
+    }
+
+    /**
+     * Generate a real 14-day active trial license attached to a newly registered store.
+     */
+    public static function createTrialLicenseForStore(Store $store, User $owner): ?\App\Models\License
+    {
+        $existing = \App\Models\License::where('owner_user_id', $owner->id)
+            ->where(function ($q) use ($store) {
+                $q->where('store_id', $store->id)->orWhereNull('store_id');
+            })
+            ->first();
+
+        if ($existing) {
+            return $existing;
+        }
+
+        $plan = \App\Models\Plan::whereRaw('LOWER(name) = ?', ['free'])
+            ->orWhereRaw('LOWER(name) LIKE ?', ['%trial%'])
+            ->first()
+            ?? \App\Models\Plan::orderBy('monthly_price', 'asc')->first();
+
+        if (!$plan) {
+            $plan = \App\Models\Plan::create([
+                'name' => 'free',
+                'max_users' => 10,
+                'max_devices' => 5,
+                'max_stores' => 1,
+                'storage_limit' => 1000,
+                'price' => 0,
+                'monthly_price' => 0,
+                'yearly_price' => 0,
+                'duration' => 14,
+                'features' => [
+                    'pos' => true,
+                    'inventory' => true,
+                    'customers' => true,
+                    'suppliers' => true,
+                    'expenses' => true,
+                    'reports' => true,
+                    'stock_transfers' => true,
+                    'staff_accounts' => true,
+                    'accounting' => true,
+                    'hrm_attendance' => true,
+                    'payment_integrations' => true,
+                    'dental' => true,
+                    'pharmacy' => true,
+                ],
+                'is_active' => true,
+            ]);
+        }
+
+        $trialFeatures = [
+            'pos' => true,
+            'inventory' => true,
+            'customers' => true,
+            'suppliers' => true,
+            'expenses' => true,
+            'reports' => true,
+            'stock_transfers' => true,
+            'staff_accounts' => true,
+            'accounting' => true,
+            'hrm_attendance' => true,
+            'payment_integrations' => true,
+            'dental' => true,
+            'pharmacy' => true,
+        ];
+
+        $license = \App\Models\License::create([
+            'license_key' => 'TRIAL-' . strtoupper(\Illuminate\Support\Str::random(10)),
+            'owner_user_id' => $owner->id,
+            'store_id' => $store->id,
+            'plan_id' => $plan->id,
+            'max_users' => max(10, (int) ($plan->max_users ?? 10)),
+            'max_devices' => max(5, (int) ($plan->max_devices ?? 5)),
+            'start_date' => now()->toDateString(),
+            'expiry_date' => now()->addDays(14)->toDateString(),
+            'status' => 'active',
+            'features_enabled' => $trialFeatures,
+        ]);
+
+        PerformanceCache::forgetStoreLicenseContext((string) $store->id);
+
+        return $license;
     }
 }
 

@@ -675,14 +675,55 @@ class DynamicApiController extends Controller
                 $body['email'] = $normalizedEmail;
             }
         } elseif ($table === 'stores') {
-            $rawType = $body['business_type'] ?? $body['businessType'] ?? null;
-            if (!$rawType && (!empty($body['has_pharmacy_module']) || (isset($body['store_name']) && preg_match('/pharmacy|dispensary/i', (string) $body['store_name'])))) {
-                $rawType = 'pharmacy';
+            $storeName = trim((string) ($body['store_name'] ?? ''));
+            if ($storeName === '') {
+                return response()->json(['error' => 'Store name is required.', 'message' => 'Store name is required.'], 422);
             }
-            $resolvedModel = PerformanceCache::resolveActiveBusinessModel(is_string($rawType) ? $rawType : null, true);
-            $body['business_type'] = $resolvedModel['slug'] ?? 'standard_retail';
-            if ($body['business_type'] === 'pharmacy' || !empty($resolvedModel['has_pharmacy_module'])) {
-                $body['has_pharmacy_module'] = true;
+            $body['store_name'] = $storeName;
+
+            if (array_key_exists('phone', $body)) {
+                $rawPhone = trim((string) ($body['phone'] ?? ''));
+                if ($rawPhone === '' || !ValidationHelper::isValidPhone($rawPhone)) {
+                    $msg = 'Phone number must contain only digits (7–15 digits, optional leading +).';
+                    return response()->json(['error' => $msg, 'message' => $msg], 422);
+                }
+                $body['phone'] = ValidationHelper::normalizePhone($rawPhone);
+            }
+
+            $ownerId = $body['owner_user_id'] ?? $user?->id;
+            $ownerUser = $ownerId ? \App\Models\User::find($ownerId) : $user;
+            $isAdminActor = !empty($access['is_admin']);
+
+            if ($ownerUser && !$isAdminActor) {
+                $policy = \App\Support\StoreAccessHelper::getStoreCreationPolicy($ownerUser);
+                if (empty($policy['allowed'])) {
+                    $msg = $policy['reason'] ?? 'Store creation limit reached.';
+                    return response()->json(['error' => $msg, 'message' => $msg], 403);
+                }
+
+                if (($policy['current_count'] ?? 0) >= 1 && ($policy['multi_store_mode'] ?? 'branch_only') === 'branch_only') {
+                    $firstName = trim((string) ($policy['first_store_name'] ?? ''));
+                    if ($firstName !== '' && (!str_starts_with($storeName, $firstName) || trim($storeName) === $firstName)) {
+                        $msg = "Branch / Same-Brand Mode requires the store name to start with \"{$firstName}\" followed by a branch suffix (e.g. \"{$firstName} - Branch 2\").";
+                        return response()->json(['error' => $msg, 'message' => $msg], 422);
+                    }
+                    if (!empty($policy['first_business_type'])) {
+                        $body['business_type'] = $policy['first_business_type'];
+                        $body['has_pharmacy_module'] = !empty($policy['first_has_pharmacy_module']);
+                    }
+                }
+            }
+
+            if (empty($policy) || ($policy['current_count'] ?? 0) === 0 || ($policy['multi_store_mode'] ?? 'independent') === 'independent' || $isAdminActor) {
+                $rawType = $body['business_type'] ?? $body['businessType'] ?? null;
+                if (!$rawType && (!empty($body['has_pharmacy_module']) || (isset($body['store_name']) && preg_match('/pharmacy|dispensary/i', (string) $body['store_name'])))) {
+                    $rawType = 'pharmacy';
+                }
+                $resolvedModel = PerformanceCache::resolveActiveBusinessModel(is_string($rawType) ? $rawType : null, true);
+                $body['business_type'] = $resolvedModel['slug'] ?? 'standard_retail';
+                if ($body['business_type'] === 'pharmacy' || !empty($resolvedModel['has_pharmacy_module'])) {
+                    $body['has_pharmacy_module'] = true;
+                }
             }
         } elseif ($table === 'pharmacy_sales') {
             if (empty($body['payment_account_id']) && !empty($body['store_id'])) {
@@ -757,6 +798,12 @@ class DynamicApiController extends Controller
                 $accounting->postPaymentJournal($record, $actorId);
             } elseif ($table === 'expenses' && $record instanceof \App\Models\Expense) {
                 $accounting->postExpenseJournal($record, $actorId);
+            } elseif ($table === 'stores' && $record instanceof \App\Models\Store) {
+                $owner = $record->owner_user_id ? \App\Models\User::find($record->owner_user_id) : null;
+                if ($owner) {
+                    \App\Support\StoreAccessHelper::createTrialLicenseForStore($record, $owner);
+                    PerformanceCache::forgetUserAccessContext((string) $owner->id);
+                }
             }
             $this->invalidateTableCache($table, $body, $request);
             return response()->json($record, 201);
@@ -826,6 +873,15 @@ class DynamicApiController extends Controller
         } elseif ($table === 'stores') {
             $access = $user ? PerformanceCache::getUserAccessContext((string) $user->id, $user->email ?? null) : ['is_admin' => false];
             $isAdmin = !empty($access['is_admin']);
+
+            if (array_key_exists('phone', $body)) {
+                $rawPhone = trim((string) ($body['phone'] ?? ''));
+                if ($rawPhone === '' || !ValidationHelper::isValidPhone($rawPhone)) {
+                    $msg = 'Phone number must contain only digits (7–15 digits, optional leading +).';
+                    return response()->json(['error' => $msg, 'message' => $msg], 422);
+                }
+                $body['phone'] = ValidationHelper::normalizePhone($rawPhone);
+            }
 
             if (array_key_exists('store_code', $body) && trim((string) ($body['store_code'] ?? '')) === '') {
                 unset($body['store_code']);

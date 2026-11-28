@@ -14,6 +14,12 @@ export default function LicenseBlockPage() {
   }, [licenseStatus, isLicenseActive]);
 
   const statusMessages: Record<string, { title: string; message: string; color: string; bg: string }> = {
+    none: {
+      title: 'No Active License',
+      message: 'Your store does not have an active license. Please activate a subscription plan or renew to continue using Maaldhis.',
+      color: 'hsl(35,90%,50%)',
+      bg: 'hsl(35,90%,50%, 0.1)',
+    },
     expired: {
       title: 'License Expired',
       message: 'Your license has expired. Renew your subscription to continue using Maaldhis.',

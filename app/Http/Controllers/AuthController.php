@@ -152,7 +152,9 @@ class AuthController extends Controller
         $request->validate([
             'email' => ValidationHelper::emailRules(true, 'unique:users,email'),
             'password' => 'required|min:6',
-            'storeName' => 'required',
+            'storeName' => 'required|string|max:255',
+            'storePhone' => ValidationHelper::phoneRules(false),
+            'phone' => ValidationHelper::phoneRules(false),
             'verification_token' => 'required|string',
         ]);
 
@@ -191,12 +193,14 @@ class AuthController extends Controller
             $createdStore = \App\Models\Store::create([
                 'owner_user_id' => $createdUser->id,
                 'store_name' => $request->storeName,
-                'phone' => $request->storePhone ?? '',
+                'phone' => ValidationHelper::normalizePhone($request->storePhone ?? ''),
                 'location' => $request->storeLocation ?? '',
                 'currency' => $request->currency ?? 'KSh',
                 'business_type' => $businessType,
                 'has_pharmacy_module' => $hasPharmacyModule,
             ]);
+
+            \App\Support\StoreAccessHelper::createTrialLicenseForStore($createdStore, $createdUser);
 
             $verifiedRecord->delete();
             return [$createdUser, $createdStore];
@@ -330,5 +334,79 @@ class AuthController extends Controller
         }
 
         return response()->json(['message' => 'User not found'], 404);
+    }
+
+    /**
+     * Transfer a staff member from one store to another store owned by the same owner.
+     */
+    public function transferStaff(Request $request, string $id)
+    {
+        $validated = $request->validate([
+            'target_store_id' => 'required|uuid',
+            'role' => 'nullable|string|max:64',
+        ]);
+
+        $authUser = $request->user();
+        if (!$authUser) {
+            return response()->json(['error' => 'Unauthorized'], 401);
+        }
+
+        $staff = \App\Models\StaffAccount::find($id);
+        if (!$staff) {
+            return response()->json(['error' => 'Staff account not found.'], 404);
+        }
+
+        $isSelf = ($staff->user_id && (string) $staff->user_id === (string) $authUser->id)
+            || ($staff->email && strtolower(trim($staff->email)) === strtolower(trim((string) $authUser->email)));
+        if ($isSelf) {
+            return response()->json(['error' => 'Forbidden: You cannot transfer your own account.'], 403);
+        }
+
+        $targetStoreId = (string) $validated['target_store_id'];
+        if ($targetStoreId === (string) $staff->store_id) {
+            return response()->json(['error' => 'Staff member is already assigned to that store.'], 422);
+        }
+
+        $ctx = PerformanceCache::getUserAccessContext((string) $authUser->id, $authUser->email ?? null);
+        $isAdmin = !empty($ctx['is_admin']);
+
+        $sourceStore = \App\Models\Store::find($staff->store_id);
+        $targetStore = \App\Models\Store::find($targetStoreId);
+
+        if (!$targetStore) {
+            return response()->json(['error' => 'Target store not found.'], 404);
+        }
+
+        if (!$isAdmin) {
+            $ownsSource = $sourceStore && (string) $sourceStore->owner_user_id === (string) $authUser->id;
+            $ownsTarget = (string) $targetStore->owner_user_id === (string) $authUser->id;
+            if (!$ownsSource || !$ownsTarget) {
+                return response()->json(['error' => 'Forbidden: You can only transfer staff between stores you own.'], 403);
+            }
+        }
+
+        $oldStoreId = (string) $staff->store_id;
+
+        DB::transaction(function () use ($staff, $targetStoreId, $validated) {
+            $updates = ['store_id' => $targetStoreId];
+            if (!empty($validated['role'])) {
+                $updates['role'] = trim((string) $validated['role']);
+            }
+            $staff->update($updates);
+
+            \App\Models\Doctor::where('staff_account_id', $staff->id)
+                ->update(['is_active' => false]);
+        });
+
+        if (!empty($staff->user_id)) {
+            PerformanceCache::forgetUserAccessContext((string) $staff->user_id);
+        }
+
+        return response()->json([
+            'success' => true,
+            'staff' => $staff->fresh(),
+            'old_store_id' => $oldStoreId,
+            'new_store_id' => $targetStoreId,
+        ]);
     }
 }

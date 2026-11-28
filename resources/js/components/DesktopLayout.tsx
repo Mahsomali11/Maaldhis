@@ -130,13 +130,19 @@ export default function DesktopLayout({ children }: DesktopLayoutProps) {
     }
   }, [url, isPlatformSuperAdmin, pageAuthUser, user, currentStore]);
 
-  // Check feature access
+  // Check license & feature access
   useEffect(() => {
     // Check if we are fully loaded
-    if (!licenseStatus || !currentStore) return;
+    if (!licenseStatus || !currentStore || isPlatformSuperAdmin) return;
 
     const path = url.split('?')[0];
-    if (path === '/upgrade') return;
+    const licenseBypassPaths = ['/upgrade', '/license-blocked', '/create-store', '/select-store', '/profile', '/help', '/learning-center'];
+    if (licenseBypassPaths.includes(path)) return;
+
+    if (!isLicenseActive) {
+      router.visit('/license-blocked');
+      return;
+    }
 
     const isPharmacyPath = path === '/pharmacy' || path.startsWith('/pharmacy/');
     const isDentalPath = path.startsWith('/dental/');
@@ -150,15 +156,10 @@ export default function DesktopLayout({ children }: DesktopLayoutProps) {
 
     const requiredFeature = ROUTE_FEATURE_MAP[path];
 
-    if (requiredFeature) {
-      if (!hasFeature(requiredFeature)) {
-        router.visit('/upgrade');
-      } else if (!isLicenseActive) {
-        // It's in the plan, but license is expired
-        router.visit('/upgrade');
-      }
+    if (requiredFeature && !hasFeature(requiredFeature)) {
+      router.visit('/upgrade');
     }
-  }, [url, currentStore, licenseStatus, storeFeatures, isLicenseActive, hasFeature]);
+  }, [url, currentStore, licenseStatus, storeFeatures, isLicenseActive, hasFeature, isPlatformSuperAdmin]);
 
   // Close mobile menu when url changes
   useEffect(() => {
