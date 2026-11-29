@@ -4,9 +4,10 @@ import { useApp } from '@/context/AppContext';
 import { api } from '@/api';
 import PageHeader from '@/components/PageHeader';
 import CreatePrescriptionModal from '@/components/pharmacy/CreatePrescriptionModal';
+import PrescriptionDocumentModal from '@/components/pharmacy/PrescriptionDocumentModal';
 import {
   FileText, Plus, Search, Filter, CheckCircle2, Clock, Eye, ShoppingCart,
-  Printer, User, Stethoscope, RefreshCw, Trash2, X
+  Printer, User, Stethoscope, RefreshCw, Trash2, X, MessageSquare
 } from 'lucide-react';
 import {
   Prescription, PrescriptionItem, PharmacyMedicine, PharmacyUnit
@@ -31,6 +32,70 @@ export default function PrescriptionsPage() {
   // Modal States
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [viewingRx, setViewingRx] = useState<Prescription | null>(null);
+  const [smsRx, setSmsRx] = useState<Prescription | null>(null);
+  const [smsPhone, setSmsPhone] = useState('');
+  const [smsType, setSmsType] = useState<'pickup' | 'refill'>('pickup');
+  const [smsMessage, setSmsMessage] = useState('');
+  const [sendingSms, setSendingSms] = useState(false);
+
+  const openSmsModal = (rx: Prescription) => {
+    const pt = patients.find(p => p.id === rx.patient_id);
+    const phone = rx.patient_phone || pt?.phone || '';
+    const defaultType: 'pickup' | 'refill' = rx.status === 'dispensed' ? 'refill' : 'pickup';
+    const storeName = currentStore?.store_name || 'Pharmacy';
+    const defaultMsg =
+      defaultType === 'pickup'
+        ? `Hello ${rx.patient_name}, your prescription ${rx.prescription_number} is ready for pickup at ${storeName}.`
+        : `Hello ${rx.patient_name}, your medication refill for ${rx.prescription_number} is due soon at ${storeName}.`;
+    setSmsRx(rx);
+    setSmsPhone(phone);
+    setSmsType(defaultType);
+    setSmsMessage(defaultMsg);
+  };
+
+  const handleSendSms = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentStore?.id || !smsRx) return;
+    if (!smsPhone.trim()) {
+      toast.error('Patient phone number is required to send SMS.');
+      return;
+    }
+    setSendingSms(true);
+    try {
+      const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+      const res = await fetch('/api/pharmacy/sms-reminder', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}),
+        },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          store_id: currentStore.id,
+          patient_id: smsRx.patient_id || null,
+          prescription_id: smsRx.id,
+          recipient_name: smsRx.patient_name,
+          phone: smsPhone.trim(),
+          reminder_type: smsType,
+          message: smsMessage.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.message || json?.error || 'Failed to send SMS');
+      toast.success(
+        json.status === 'sent'
+          ? `SMS reminder sent to ${smsPhone}!`
+          : `SMS reminder logged & queued for ${smsPhone}.`
+      );
+      setSmsRx(null);
+    } catch (err: any) {
+      toast.error(err?.message || 'SMS reminder failed');
+    } finally {
+      setSendingSms(false);
+    }
+  };
 
   const loadData = async () => {
     if (!currentStore?.id) return;
@@ -181,6 +246,11 @@ export default function PrescriptionsPage() {
                             <CheckCircle2 size={12} />
                             <span>Dispensed</span>
                           </span>
+                        ) : rx.status === 'partially_dispensed' ? (
+                          <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 inline-flex items-center gap-1">
+                            <Clock size={12} />
+                            <span>Partially Dispensed</span>
+                          </span>
                         ) : rx.status === 'cancelled' ? (
                           <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-muted text-muted-foreground">
                             Cancelled
@@ -195,19 +265,26 @@ export default function PrescriptionsPage() {
                       <td className="py-3.5 px-4 text-right">
                         <div className="flex items-center justify-end gap-1.5">
                           <button
+                            onClick={() => openSmsModal(rx)}
+                            className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground hover:text-primary"
+                            title="Send SMS Pickup / Refill Reminder"
+                          >
+                            <MessageSquare size={16} />
+                          </button>
+                          <button
                             onClick={() => setViewingRx(rx)}
                             className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground"
                             title="View Prescription Details"
                           >
                             <Eye size={16} />
                           </button>
-                          {rx.status === 'pending' && (
+                          {(rx.status === 'pending' || rx.status === 'partially_dispensed') && (
                             <button
                               onClick={() => navigate(`/pharmacy/pos?rxId=${rx.id}`)}
                               className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 transition-colors shadow-sm flex items-center gap-1"
                             >
                               <ShoppingCart size={13} />
-                              <span>Dispense</span>
+                              <span>{rx.status === 'partially_dispensed' ? 'Dispense Remaining' : 'Dispense'}</span>
                             </button>
                           )}
                         </div>
@@ -238,100 +315,21 @@ export default function PrescriptionsPage() {
         </div>
       </div>
 
-      {/* View Prescription Modal */}
+      {/* Official International Rx Prescription Modal & Print Sheet */}
       {viewingRx && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="bg-card border border-border rounded-3xl max-w-xl w-full p-6 shadow-2xl space-y-5 animate-in zoom-in-95 duration-200">
-            <div className="flex items-center justify-between border-b border-border pb-4">
-              <div>
-                <span className="font-mono text-xs font-bold text-purple-600 dark:text-purple-400">
-                  {viewingRx.prescription_number}
-                </span>
-                <h3 className="text-lg font-black text-foreground">Digital Prescription Slip</h3>
-              </div>
-              <button
-                onClick={() => setViewingRx(null)}
-                className="p-1.5 rounded-xl hover:bg-muted text-muted-foreground"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-4 text-xs bg-muted/20 p-4 rounded-2xl border border-border">
-              <div>
-                <p className="text-muted-foreground font-semibold">Patient Name</p>
-                <p className="font-bold text-sm text-foreground">{viewingRx.patient_name}</p>
-                {viewingRx.patient_phone && <p className="text-muted-foreground">{viewingRx.patient_phone}</p>}
-              </div>
-              <div>
-                <p className="text-muted-foreground font-semibold">Prescribing Doctor</p>
-                <p className="font-bold text-sm text-foreground">Dr. {viewingRx.doctor_name || 'Clinic Physician'}</p>
-                <p className="text-muted-foreground">{viewingRx.diagnosis || 'Clinical Diagnosis'}</p>
-              </div>
-            </div>
-
-            {/* Prescribed Items */}
-            <div className="space-y-2">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Medications Ordered</h4>
-              <div className="divide-y divide-border border border-border rounded-2xl overflow-hidden">
-                {prescriptionItems.filter(i => i.prescription_id === viewingRx.id).map((item, idx) => (
-                  <div key={item.id || idx} className="p-3 bg-card flex items-center justify-between text-xs">
-                    <div>
-                      <p className="font-bold text-foreground text-sm">{item.medicine_name}</p>
-                      {item.generic_name && <p className="text-muted-foreground italic text-[11px]">{item.generic_name}</p>}
-                      <p className="text-muted-foreground mt-0.5">
-                        <span className="font-semibold text-foreground">{item.dosage}</span> &bull; {item.frequency} for {item.duration}
-                      </p>
-                      {item.instructions && (
-                        <p className="text-emerald-600 dark:text-emerald-400 font-medium text-[11px] mt-0.5">
-                          Directions: {item.instructions}
-                        </p>
-                      )}
-                    </div>
-                    <div className="text-right">
-                      <span className="font-black text-sm text-foreground">Qty: {item.quantity}</span>
-                      <p className="text-muted-foreground text-[11px]">{item.unit_name}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex justify-between items-center pt-3 border-t border-border">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="px-4 py-2 rounded-xl text-xs font-bold border border-border hover:bg-muted text-foreground flex items-center gap-1.5"
-              >
-                <Printer size={14} />
-                <span>Print Slip</span>
-              </button>
-
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setViewingRx(null)}
-                  className="px-4 py-2 rounded-xl text-xs font-bold bg-muted text-foreground"
-                >
-                  Close
-                </button>
-                {viewingRx.status === 'pending' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setViewingRx(null);
-                      navigate(`/pharmacy/pos?rxId=${viewingRx.id}`);
-                    }}
-                    className="px-5 py-2 rounded-xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 shadow-md flex items-center gap-1.5"
-                  >
-                    <ShoppingCart size={14} />
-                    <span>Proceed to Dispense</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
+        <PrescriptionDocumentModal
+          open={Boolean(viewingRx)}
+          prescription={viewingRx}
+          items={prescriptionItems.filter(i => i.prescription_id === viewingRx.id)}
+          store={currentStore}
+          patient={patients.find(p => p.id === viewingRx.patient_id) || null}
+          doctor={doctors.find(d => d.id === viewingRx.doctor_id) || null}
+          onClose={() => setViewingRx(null)}
+          onDispense={(rx) => {
+            setViewingRx(null);
+            navigate(`/pharmacy/pos?rxId=${rx.id}`);
+          }}
+        />
       )}
 
       {currentStore?.id && (
@@ -353,6 +351,93 @@ export default function PrescriptionsPage() {
             }
           }}
         />
+      )}
+
+      {/* SMS Pickup / Refill Reminder Modal */}
+      {smsRx && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <form
+            onSubmit={handleSendSms}
+            className="bg-card border border-border rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-border pb-3">
+              <div className="flex items-center gap-2">
+                <MessageSquare size={18} className="text-primary" />
+                <h3 className="font-black text-base text-foreground">SMS Pickup / Refill Reminder</h3>
+              </div>
+              <button type="button" onClick={() => setSmsRx(null)} className="p-1 rounded-lg hover:bg-muted">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="flex gap-2">
+                {[
+                  { id: 'pickup', label: 'Pickup Ready' },
+                  { id: 'refill', label: 'Refill Due' },
+                ].map(t => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      const nextType = t.id as 'pickup' | 'refill';
+                      setSmsType(nextType);
+                      const storeName = currentStore?.store_name || 'Pharmacy';
+                      setSmsMessage(
+                        nextType === 'pickup'
+                          ? `Hello ${smsRx.patient_name}, your prescription ${smsRx.prescription_number} is ready for pickup at ${storeName}.`
+                          : `Hello ${smsRx.patient_name}, your medication refill for ${smsRx.prescription_number} is due soon at ${storeName}.`
+                      );
+                    }}
+                    className={`flex-1 py-2 rounded-xl border font-bold ${
+                      smsType === t.id
+                        ? 'bg-primary text-primary-foreground border-primary'
+                        : 'bg-background text-foreground border-border hover:bg-muted'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-1">
+                <label className="font-bold text-muted-foreground">Patient Phone *</label>
+                <input
+                  type="text"
+                  required
+                  value={smsPhone}
+                  onChange={e => setSmsPhone(e.target.value)}
+                  placeholder="+252..."
+                  className="w-full px-3 h-9 rounded-xl border border-input bg-background font-semibold"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="font-bold text-muted-foreground">SMS Message *</label>
+                <textarea
+                  rows={3}
+                  required
+                  value={smsMessage}
+                  onChange={e => setSmsMessage(e.target.value)}
+                  className="w-full p-3 rounded-xl border border-input bg-background text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-border">
+              <button type="button" onClick={() => setSmsRx(null)} className="px-4 py-2 rounded-xl bg-muted font-bold text-xs">
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={sendingSms}
+                className="px-5 py-2 rounded-xl bg-primary text-primary-foreground font-bold text-xs disabled:opacity-50"
+              >
+                {sendingSms ? 'Sending...' : 'Send SMS Reminder'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

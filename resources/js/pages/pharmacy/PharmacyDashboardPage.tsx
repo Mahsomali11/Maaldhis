@@ -5,12 +5,13 @@ import { api } from '@/api';
 import {
   Pill, AlertTriangle, Clock, ShoppingCart, Layers, FileText, CheckCircle2,
   TrendingUp, ShieldAlert, ArrowRight, Plus, Ban, Eye, Package, Sparkles, RefreshCw,
-  Calendar, Activity, ArrowDownRight, Store, Users, ArrowLeftRight, Wallet, Check, Receipt
+  Calendar, Activity, ArrowDownRight, Store, Users, ArrowLeftRight, Wallet, Check, Receipt, Download
 } from 'lucide-react';
 import {
   PharmacyMedicine, PharmacyBatch, Prescription, PharmacySale,
   calculateDaysUntilExpiry, getExpiryBadge, formatMultiUnitStock
 } from '@/lib/pharmacy';
+import { downloadCsv } from '@/lib/csv-export';
 import TrialExpiryBanner from '@/components/TrialExpiryBanner';
 import OnboardingCards from '@/components/OnboardingCards';
 import { toast } from 'sonner';
@@ -25,22 +26,40 @@ export default function PharmacyDashboardPage() {
   const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
   const [sales, setSales] = useState<PharmacySale[]>([]);
   const [loading, setLoading] = useState(true);
+  const [analyticsTab, setAnalyticsTab] = useState<'top_selling' | 'batch_margins' | 'slow_moving'>('top_selling');
+  const [expiryWindow, setExpiryWindow] = useState<'all' | 30 | 60 | 90>('all');
+  const [analytics, setAnalytics] = useState<{ top_selling: any[]; batch_margins: any[]; slow_moving: any[] }>({
+    top_selling: [],
+    batch_margins: [],
+    slow_moving: [],
+  });
 
   const loadData = async () => {
     if (!currentStore?.id) return;
     setLoading(true);
     try {
-      const [medRes, batchRes, rxRes, salesRes] = await Promise.all([
+      const [medRes, batchRes, rxRes, salesRes, analyticsRes] = await Promise.all([
         api.from('pharmacy_medicines').select('*').eq('store_id', currentStore.id),
         api.from('pharmacy_batches').select('*').eq('store_id', currentStore.id).order('expiry_date', { ascending: true }),
         api.from('prescriptions').select('*').eq('store_id', currentStore.id).order('created_at', { ascending: false }).limit(50),
         api.from('pharmacy_sales').select('*').eq('store_id', currentStore.id).order('created_at', { ascending: false }).limit(100),
+        fetch(`/api/pharmacy/analytics?store_id=${encodeURIComponent(currentStore.id)}`, {
+          headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+          credentials: 'same-origin',
+        }).then(r => (r.ok ? r.json() : null)).catch(() => null),
       ]);
 
       if (medRes.data) setMedicines(medRes.data);
       if (batchRes.data) setBatches(batchRes.data);
       if (rxRes.data) setPrescriptions(rxRes.data);
       if (salesRes.data) setSales(salesRes.data);
+      if (analyticsRes) {
+        setAnalytics({
+          top_selling: analyticsRes.top_selling || [],
+          batch_margins: analyticsRes.batch_margins || [],
+          slow_moving: analyticsRes.slow_moving || [],
+        });
+      }
     } catch (err) {
       console.error('[Pharmacy Dashboard] Failed to load data:', err);
     } finally {
@@ -67,7 +86,9 @@ export default function PharmacyDashboardPage() {
 
   // Metrics calculation
   const totalMedicines = medicines.length;
-  const activeBatches = batches.filter(b => b.status === 'active' && b.current_stock_base > 0);
+  const activeBatches = batches.filter(
+    b => b.status === 'active' && b.current_stock_base > 0 && calculateDaysUntilExpiry(b.expiry_date) > 0
+  );
   const expiringSoonBatches = activeBatches.filter(b => {
     const days = calculateDaysUntilExpiry(b.expiry_date);
     return days > 0 && days <= 60;
@@ -78,10 +99,24 @@ export default function PharmacyDashboardPage() {
   });
   const expiredBatches = batches.filter(b => {
     const days = calculateDaysUntilExpiry(b.expiry_date);
-    return days <= 0 || b.status === 'expired';
+    return b.current_stock_base > 0 && (days <= 0 || b.status === 'expired');
   });
   const quarantinedBatches = batches.filter(b => b.status === 'quarantined');
   const pendingPrescriptions = prescriptions.filter(p => p.status === 'pending');
+
+  const lowStockMedicines = useMemo(() => {
+    return medicines
+      .filter(m => m.is_active !== false)
+      .map(med => {
+        const sellableStock = activeBatches
+          .filter(b => b.medicine_id === med.id)
+          .reduce((sum, b) => sum + (Number(b.current_stock_base) || 0), 0);
+        const threshold = Math.max(1, Number(med.reorder_level ?? 10));
+        return { medicine: med, sellableStock, threshold };
+      })
+      .filter(entry => entry.sellableStock <= entry.threshold)
+      .sort((a, b) => a.sellableStock - b.sellableStock);
+  }, [medicines, activeBatches]);
 
   const todayStr = new Date().toISOString().split('T')[0];
   const todaySales = sales.filter(s => s.created_at && s.created_at.startsWith(todayStr));
@@ -188,10 +223,16 @@ export default function PharmacyDashboardPage() {
               </div>
               <div>
                 <h4 className="text-sm font-bold text-rose-600 dark:text-rose-400">
-                  Critical Expiry Warning: {urgentExpiringBatches.length} {urgentExpiringBatches.length === 1 ? 'Batch' : 'Batches'} Expiring Within 30 Days!
+                  Expiring Alert: {urgentExpiringBatches.length} {urgentExpiringBatches.length === 1 ? 'Batch' : 'Batches'} Expiring Within 30 Days
                 </h4>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  FEFO priority will automatically recommend dispensing these batches first. Review or quarantine near-expiry stock immediately.
+                  About to expire:{' '}
+                  {urgentExpiringBatches.slice(0, 3).map(b => {
+                    const med = medicines.find(m => m.id === b.medicine_id);
+                    const days = calculateDaysUntilExpiry(b.expiry_date);
+                    return `${med?.brand_name || 'Medicine'} (Batch ${b.batch_number}, ${days}d left)`;
+                  }).join(' • ')}
+                  {urgentExpiringBatches.length > 3 ? ` (+${urgentExpiringBatches.length - 3} more)` : ''}
                 </p>
               </div>
             </div>
@@ -200,6 +241,64 @@ export default function PharmacyDashboardPage() {
               className="px-4 py-2 rounded-md text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 shrink-0 transition-colors shadow-sm"
             >
               Manage Batches
+            </button>
+          </div>
+        )}
+
+        {/* Expired Stock Blocked Banner */}
+        {expiredBatches.length > 0 && (
+          <div className="p-4 rounded-md bg-destructive/10 border border-destructive/30 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-md bg-destructive/20 text-destructive flex items-center justify-center shrink-0">
+                <Ban size={20} />
+              </div>
+              <div>
+                <h4 className="text-sm font-bold text-destructive">
+                  Expired Stock Blocked From POS: {expiredBatches.length} {expiredBatches.length === 1 ? 'Batch' : 'Batches'}
+                </h4>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Expired items cannot be sold:{' '}
+                  {expiredBatches.slice(0, 3).map(b => {
+                    const med = medicines.find(m => m.id === b.medicine_id);
+                    return `${med?.brand_name || 'Medicine'} (${b.batch_number}, exp ${b.expiry_date})`;
+                  }).join(' • ')}
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => navigate('/pharmacy/batches')}
+              className="px-4 py-2 rounded-md text-xs font-semibold bg-destructive text-destructive-foreground hover:opacity-90 shrink-0 transition-colors"
+            >
+              Review Expired
+            </button>
+          </div>
+        )}
+
+        {/* Low Stock Alert Banner */}
+        {lowStockMedicines.length > 0 && (
+          <div className="p-4 rounded-md bg-amber-500/10 border border-amber-500/30 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-md bg-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                <Package size={20} />
+              </div>
+              <div>
+                <h4 className="text-sm font-bold text-amber-700 dark:text-amber-400">
+                  Low Stock Alert: {lowStockMedicines.length} {lowStockMedicines.length === 1 ? 'Medicine' : 'Medicines'} Running Low
+                </h4>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Running low:{' '}
+                  {lowStockMedicines.slice(0, 4).map(entry =>
+                    `${entry.medicine.brand_name} (${entry.sellableStock} left / min ${entry.threshold})`
+                  ).join(' • ')}
+                  {lowStockMedicines.length > 4 ? ` (+${lowStockMedicines.length - 4} more)` : ''}
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => navigate('/pharmacy/medicines?filter=low_stock')}
+              className="px-4 py-2 rounded-md text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700 shrink-0 transition-colors shadow-sm"
+            >
+              Restock Catalog
             </button>
           </div>
         )}
@@ -536,6 +635,12 @@ export default function PharmacyDashboardPage() {
                     {expiringSoonBatches.length}
                   </span>
                 </div>
+                <div className="flex items-center justify-between py-2 border-b border-border">
+                  <span className="text-xs font-medium text-muted-foreground">Low Stock Medicines</span>
+                  <span className={`text-sm font-semibold ${lowStockMedicines.length > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-foreground'}`}>
+                    {lowStockMedicines.length}
+                  </span>
+                </div>
                 <div className="flex items-center justify-between py-2">
                   <span className="text-xs font-medium text-muted-foreground">Quarantined Batches</span>
                   <span className={`text-sm font-semibold ${quarantinedBatches.length > 0 ? 'text-rose-500' : 'text-foreground'}`}>
@@ -567,6 +672,232 @@ export default function PharmacyDashboardPage() {
 
           </div>
 
+        </div>
+
+        {/* Top-Selling Drugs, Batch Margin & Slow-Moving Insight */}
+        <div className="p-5 rounded-md border border-border bg-card space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-bold text-foreground flex items-center gap-2">
+                <TrendingUp size={17} className="text-primary" />
+                <span>Drug Performance, Batch Margins &amp; Slow-Moving Risk</span>
+              </h3>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Monitor top-selling medicines, per-batch profit margins, and slow-moving stock at risk of expiry.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5 bg-muted/40 p-1 rounded-xl border border-border">
+                {[
+                  { id: 'top_selling', label: `Top Selling (${analytics.top_selling.length})` },
+                  { id: 'batch_margins', label: `Batch Margins (${analytics.batch_margins.length})` },
+                  { id: 'slow_moving', label: `Slow-Moving / Near-Expiry (${analytics.slow_moving.length})` },
+                ].map(t => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setAnalyticsTab(t.id as any)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                      analyticsTab === t.id
+                        ? 'bg-card text-foreground shadow-sm border border-border'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const today = new Date().toISOString().split('T')[0];
+                  if (analyticsTab === 'top_selling') {
+                    downloadCsv(
+                      `pharmacy-top-selling-${today}.csv`,
+                      ['Medicine', 'Generic', 'Base Units Sold', 'Revenue', 'Est Cost', 'Gross Profit', 'Margin %'],
+                      analytics.top_selling.map((r: any) => [r.medicine_name, r.generic_name || '', r.base_units_sold, r.revenue, r.cost, r.profit, `${r.margin_pct}%`])
+                    );
+                  } else if (analyticsTab === 'batch_margins') {
+                    downloadCsv(
+                      `pharmacy-batch-margins-${today}.csv`,
+                      ['Medicine', 'Batch Number', 'Expiry Date', 'Sold Base Units', 'Revenue', 'Profit', 'Margin %'],
+                      analytics.batch_margins.map((r: any) => [r.medicine_name, r.batch_number, r.expiry_date || '', r.base_units_sold, r.revenue, r.profit, `${r.margin_pct}%`])
+                    );
+                  } else {
+                    const filtered = analytics.slow_moving.filter((r: any) => expiryWindow === 'all' || Number(r.days_to_expiry) <= expiryWindow);
+                    downloadCsv(
+                      `pharmacy-near-expiry-watchlist-${today}.csv`,
+                      ['Medicine', 'Batch Number', 'Expiry Date', 'Days To Expiry', 'Stock Base', 'Sold 30d', 'Stock Value', 'Risk'],
+                      filtered.map((r: any) => [r.medicine_name, r.batch_number, r.expiry_date, r.days_to_expiry, r.current_stock_base, r.sold_last_30_days, r.stock_value_cost, r.risk_level])
+                    );
+                  }
+                }}
+                className="px-3 py-1.5 rounded-xl border border-border bg-card text-foreground text-xs font-bold hover:bg-muted flex items-center gap-1.5"
+              >
+                <Download size={13} /> Export CSV
+              </button>
+            </div>
+          </div>
+
+          {analyticsTab === 'top_selling' && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-border text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                    <th className="py-2 px-3">Medicine</th>
+                    <th className="py-2 px-3 text-right">Base Units Sold</th>
+                    <th className="py-2 px-3 text-right">Revenue</th>
+                    <th className="py-2 px-3 text-right">Est. Cost</th>
+                    <th className="py-2 px-3 text-right">Gross Profit</th>
+                    <th className="py-2 px-3 text-right">Margin %</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60">
+                  {analytics.top_selling.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-muted-foreground">
+                        No pharmacy dispensing sales recorded yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    analytics.top_selling.map((row: any) => (
+                      <tr key={row.medicine_id}>
+                        <td className="py-2.5 px-3">
+                          <p className="font-bold text-foreground">{row.medicine_name}</p>
+                          {row.generic_name && <p className="text-[11px] text-muted-foreground italic">{row.generic_name}</p>}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-semibold">{row.base_units_sold}</td>
+                        <td className="py-2.5 px-3 text-right font-bold">{formatCurrency(row.revenue)}</td>
+                        <td className="py-2.5 px-3 text-right text-muted-foreground">{formatCurrency(row.cost)}</td>
+                        <td className="py-2.5 px-3 text-right font-bold text-emerald-600 dark:text-emerald-400">
+                          {formatCurrency(row.profit)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold">{row.margin_pct}%</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {analyticsTab === 'batch_margins' && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-border text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                    <th className="py-2 px-3">Batch / Medicine</th>
+                    <th className="py-2 px-3">Expiry</th>
+                    <th className="py-2 px-3 text-right">Sold (Base)</th>
+                    <th className="py-2 px-3 text-right">Revenue</th>
+                    <th className="py-2 px-3 text-right">Profit</th>
+                    <th className="py-2 px-3 text-right">Margin %</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60">
+                  {analytics.batch_margins.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-muted-foreground">
+                        No batch margin data recorded yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    analytics.batch_margins.map((row: any) => (
+                      <tr key={row.batch_id}>
+                        <td className="py-2.5 px-3">
+                          <p className="font-bold text-foreground">{row.medicine_name}</p>
+                          <p className="text-[11px] font-mono text-muted-foreground">Lot: {row.batch_number}</p>
+                        </td>
+                        <td className="py-2.5 px-3 text-muted-foreground">{row.expiry_date || '—'}</td>
+                        <td className="py-2.5 px-3 text-right font-semibold">{row.base_units_sold}</td>
+                        <td className="py-2.5 px-3 text-right font-bold">{formatCurrency(row.revenue)}</td>
+                        <td className="py-2.5 px-3 text-right font-bold text-emerald-600 dark:text-emerald-400">
+                          {formatCurrency(row.profit)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold">{row.margin_pct}%</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {analyticsTab === 'slow_moving' && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-[11px] font-bold text-muted-foreground mr-1">Near-Expiry Watchlist:</span>
+                {(['all', 30, 60, 90] as const).map(win => (
+                  <button
+                    key={String(win)}
+                    type="button"
+                    onClick={() => setExpiryWindow(win)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                      expiryWindow === win
+                        ? 'bg-primary text-primary-foreground border-primary'
+                        : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                    }`}
+                  >
+                    {win === 'all' ? 'All Slow / Expiring' : `<= ${win} Days`}
+                  </button>
+                ))}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                      <th className="py-2 px-3">Medicine / Batch</th>
+                      <th className="py-2 px-3">Expiry</th>
+                      <th className="py-2 px-3 text-right">Stock (Base)</th>
+                      <th className="py-2 px-3 text-right">Sold (30d)</th>
+                      <th className="py-2 px-3 text-right">Stock Value</th>
+                      <th className="py-2 px-3 text-right">Risk</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {(() => {
+                      const rows = analytics.slow_moving.filter((r: any) => expiryWindow === 'all' || Number(r.days_to_expiry) <= expiryWindow);
+                      if (rows.length === 0) {
+                        return (
+                          <tr>
+                            <td colSpan={6} className="py-6 text-center text-muted-foreground">
+                              No slow-moving or near-expiry batches detected in this window.
+                            </td>
+                          </tr>
+                        );
+                      }
+                      return rows.map((row: any) => (
+                        <tr key={row.batch_id}>
+                          <td className="py-2.5 px-3">
+                            <p className="font-bold text-foreground">{row.medicine_name}</p>
+                            <p className="text-[11px] font-mono text-muted-foreground">Lot: {row.batch_number}</p>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            {row.expiry_date} ({row.days_to_expiry}d)
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-semibold">{row.current_stock_base}</td>
+                          <td className="py-2.5 px-3 text-right">{row.sold_last_30_days}</td>
+                          <td className="py-2.5 px-3 text-right font-bold">{formatCurrency(row.stock_value_cost)}</td>
+                          <td className="py-2.5 px-3 text-right">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              row.risk_level === 'critical'
+                                ? 'bg-rose-500/15 text-rose-600'
+                                : row.risk_level === 'near_expiry'
+                                  ? 'bg-amber-500/15 text-amber-600'
+                                  : 'bg-muted text-muted-foreground'
+                            }`}>
+                              {row.risk_level === 'critical' ? 'Critical Expiry' : row.risk_level === 'near_expiry' ? 'Near Expiry' : 'Slow-Moving'}
+                            </span>
+                          </td>
+                        </tr>
+                      ));
+                    })()}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
 
       </div>

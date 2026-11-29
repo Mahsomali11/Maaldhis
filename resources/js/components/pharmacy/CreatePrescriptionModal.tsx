@@ -1,10 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { api } from '@/api';
 import type { Patient, Doctor } from '@/types';
 import type { PharmacyMedicine, PharmacyUnit, Prescription } from '@/lib/pharmacy';
+import { checkAllergyConflicts, checkDrugInteractions } from '@/lib/pharmacy-safety';
 import { toast } from 'sonner';
 import {
-  FileText, Plus, Trash2, X, AlertTriangle, UserPlus, ShoppingCart, CheckCircle2
+  FileText, Plus, Trash2, X, AlertTriangle, UserPlus, ShoppingCart, CheckCircle2, ShieldAlert
 } from 'lucide-react';
 
 interface RxDraftItem {
@@ -66,6 +67,7 @@ export default function CreatePrescriptionModal({
   const [diagnosis, setDiagnosis] = useState(initialDiagnosis);
   const [rxNotes, setRxNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [safetyConfirmed, setSafetyConfirmed] = useState(false);
 
   // Quick Register Patient inline
   const [showQuickPatient, setShowQuickPatient] = useState(false);
@@ -77,6 +79,27 @@ export default function CreatePrescriptionModal({
   const [savingPatient, setSavingPatient] = useState(false);
 
   const [formItems, setFormItems] = useState<RxDraftItem[]>([]);
+
+  const selectedPatient = useMemo(
+    () => patients.find(p => p.id === selectedPatientId) || null,
+    [patients, selectedPatientId]
+  );
+
+  const allergyWarnings = useMemo(
+    () => checkAllergyConflicts(formItems, selectedPatient?.allergies),
+    [formItems, selectedPatient?.allergies]
+  );
+
+  const interactionWarnings = useMemo(
+    () => checkDrugInteractions(formItems),
+    [formItems]
+  );
+
+  const hasSafetyWarnings = allergyWarnings.length > 0 || interactionWarnings.length > 0;
+
+  useEffect(() => {
+    setSafetyConfirmed(false);
+  }, [formItems, selectedPatientId, open]);
 
   const makeDefaultItem = (): RxDraftItem => {
     const firstMed = medicines[0];
@@ -276,6 +299,10 @@ export default function CreatePrescriptionModal({
     const validItems = formItems.filter(it => it.medicine_name.trim().length > 0);
     if (validItems.length === 0) {
       toast.error('Please add at least one medication.');
+      return;
+    }
+    if (hasSafetyWarnings && !safetyConfirmed) {
+      toast.error('Please review and confirm the Allergy / Drug Interaction warning before saving.');
       return;
     }
 
@@ -679,6 +706,61 @@ export default function CreatePrescriptionModal({
                       className="w-full px-2.5 h-8 rounded-lg border border-input bg-background text-xs"
                     />
                   </div>
+
+                  {/* Quick Dosage / Sig Presets */}
+                  <div className="pt-1.5 border-t border-border/50 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-bold text-muted-foreground uppercase mr-1">Sig Presets:</span>
+                    {[
+                      { label: 'OD', val: 'OD (Once daily)' },
+                      { label: 'BD', val: 'BD (Twice daily)' },
+                      { label: 'TDS', val: 'TDS (3 times daily)' },
+                      { label: 'QID', val: 'QID (4 times daily)' },
+                      { label: 'PRN', val: 'PRN (As needed)' },
+                    ].map(p => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() => setFormItems(prev => prev.map((it, i) => i === idx ? { ...it, frequency: p.val } : it))}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors ${
+                          item.frequency.startsWith(p.label)
+                            ? 'bg-primary text-primary-foreground border-primary'
+                            : 'bg-card text-foreground border-border hover:bg-muted'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                    <span className="text-muted-foreground/40">|</span>
+                    {['Before meals', 'After meals', 'At bedtime'].map(timing => (
+                      <button
+                        key={timing}
+                        type="button"
+                        onClick={() => setFormItems(prev => prev.map((it, i) => i === idx ? { ...it, instructions: `Take ${timing.toLowerCase()}` } : it))}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-colors ${
+                          item.instructions.toLowerCase().includes(timing.toLowerCase())
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-card text-muted-foreground border-border hover:text-foreground hover:bg-muted'
+                        }`}
+                      >
+                        {timing}
+                      </button>
+                    ))}
+                    <span className="text-muted-foreground/40">|</span>
+                    {['3 days', '5 days', '7 days', '10 days', '14 days', '30 days'].map(dur => (
+                      <button
+                        key={dur}
+                        type="button"
+                        onClick={() => setFormItems(prev => prev.map((it, i) => i === idx ? { ...it, duration: dur } : it))}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-colors ${
+                          item.duration === dur
+                            ? 'bg-purple-600 text-white border-purple-600'
+                            : 'bg-card text-muted-foreground border-border hover:text-foreground hover:bg-muted'
+                        }`}
+                      >
+                        {dur}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               ))}
             </div>
@@ -694,6 +776,53 @@ export default function CreatePrescriptionModal({
               className="w-full px-3.5 h-9 rounded-xl border border-input bg-background text-xs text-foreground"
             />
           </div>
+
+          {selectedPatient?.allergies && (
+            <div className="px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs flex items-center gap-2 text-amber-800 dark:text-amber-300">
+              <ShieldAlert size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                <strong>Recorded Patient Allergies:</strong> {selectedPatient.allergies}
+              </span>
+            </div>
+          )}
+
+          {hasSafetyWarnings && (
+            <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 space-y-2.5 text-xs">
+              <div className="flex items-center gap-2 font-black text-rose-700 dark:text-rose-400">
+                <AlertTriangle size={16} className="shrink-0" />
+                <span>Clinical Safety Alert: Allergy / Drug-Drug Interaction Detected</span>
+              </div>
+              <ul className="space-y-1.5 text-rose-700 dark:text-rose-300">
+                {allergyWarnings.map((w, i) => (
+                  <li key={`alg-${i}`} className="flex items-start gap-1.5">
+                    <span className="font-bold uppercase text-[10px] px-1.5 py-0.5 rounded bg-rose-600 text-white shrink-0">Allergy</span>
+                    <span>
+                      <strong>{w.medicineName}</strong> conflicts with <strong>{w.allergyTerm}</strong> — {w.reason}
+                    </span>
+                  </li>
+                ))}
+                {interactionWarnings.map((w, i) => (
+                  <li key={`int-${i}`} className="flex items-start gap-1.5">
+                    <span className={`font-bold uppercase text-[10px] px-1.5 py-0.5 rounded shrink-0 ${w.severity === 'high' ? 'bg-rose-600 text-white' : 'bg-amber-600 text-white'}`}>
+                      Interaction
+                    </span>
+                    <span>
+                      <strong>{w.drugA}</strong> + <strong>{w.drugB}</strong> — {w.reason}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <label className="flex items-center gap-2 pt-1.5 border-t border-rose-500/20 font-bold text-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={safetyConfirmed}
+                  onChange={(e) => setSafetyConfirmed(e.target.checked)}
+                  className="rounded border-rose-500 text-rose-600"
+                />
+                <span>I have reviewed these clinical warnings and confirm prescribing.</span>
+              </label>
+            </div>
+          )}
 
           <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-border">
             <button

@@ -126,7 +126,15 @@ export interface Sale {
   outstanding_amount: number;
   status: 'completed' | 'voided' | 'returned';
   payment_account_id?: string | null;
+  payment_splits?: PaymentSplit[] | null;
   sold_at: string;
+}
+
+export interface PaymentSplit {
+  payment_account_id?: string | null;
+  account_name: string;
+  method: string;
+  amount: number;
 }
 
 export interface SaleItem {

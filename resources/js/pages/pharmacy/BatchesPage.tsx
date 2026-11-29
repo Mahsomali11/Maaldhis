@@ -5,12 +5,13 @@ import { api } from '@/api';
 import PageHeader from '@/components/PageHeader';
 import {
   Layers, Plus, Search, Filter, ShieldAlert, CheckCircle2, Clock, AlertTriangle,
-  RefreshCw, Ban, Check, ArrowRight, Package, Calendar
+  RefreshCw, Ban, Check, ArrowRight, Package, Calendar, Download
 } from 'lucide-react';
 import {
   PharmacyMedicine, PharmacyUnit, PharmacyBatch,
   calculateDaysUntilExpiry, getExpiryBadge, formatMultiUnitStock
 } from '@/lib/pharmacy';
+import { downloadCsv } from '@/lib/csv-export';
 import { toast } from 'sonner';
 
 export default function BatchesPage() {
@@ -24,7 +25,7 @@ export default function BatchesPage() {
   const [loading, setLoading] = useState(true);
 
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'expiring' | 'quarantined' | 'expired'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'expiring30' | 'expiring60' | 'expiring90' | 'quarantined' | 'expired'>('all');
 
   // Receive Batch Modal State
   const [showReceiveModal, setShowReceiveModal] = useState(false);
@@ -161,7 +162,9 @@ export default function BatchesPage() {
       if (statusFilter === 'active') matchesStatus = b.status === 'active';
       else if (statusFilter === 'quarantined') matchesStatus = b.status === 'quarantined';
       else if (statusFilter === 'expired') matchesStatus = days <= 0 || b.status === 'expired';
-      else if (statusFilter === 'expiring') matchesStatus = days > 0 && days <= 60 && b.status === 'active';
+      else if (statusFilter === 'expiring30') matchesStatus = days > 0 && days <= 30 && b.status === 'active';
+      else if (statusFilter === 'expiring60') matchesStatus = days > 0 && days <= 60 && b.status === 'active';
+      else if (statusFilter === 'expiring90') matchesStatus = days > 0 && days <= 90 && b.status === 'active';
 
       return matchesSearch && matchesStatus;
     });
@@ -201,7 +204,7 @@ export default function BatchesPage() {
           </div>
 
           <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0">
-            {(['all', 'active', 'expiring', 'quarantined', 'expired'] as const).map(f => (
+            {(['all', 'active', 'expiring30', 'expiring60', 'expiring90', 'quarantined', 'expired'] as const).map(f => (
               <button
                 key={f}
                 onClick={() => setStatusFilter(f)}
@@ -211,9 +214,34 @@ export default function BatchesPage() {
                     : 'bg-card border border-border text-muted-foreground hover:text-foreground'
                 }`}
               >
-                {f === 'expiring' ? 'Expiring (<60d)' : f}
+                {f === 'expiring30' ? 'Expiring <=30d' : f === 'expiring60' ? 'Expiring <=60d' : f === 'expiring90' ? 'Expiring <=90d' : f}
               </button>
             ))}
+
+            <button
+              type="button"
+              onClick={() => {
+                downloadCsv(
+                  `pharmacy-batches-${new Date().toISOString().split('T')[0]}.csv`,
+                  ['Medicine', 'Batch Number', 'Expiry Date', 'Days Left', 'Stock (Base)', 'Cost/Base', 'Status'],
+                  filteredBatches.map(b => {
+                    const med = medicines.find(m => m.id === b.medicine_id);
+                    return [
+                      med?.brand_name || 'Medicine',
+                      b.batch_number,
+                      b.expiry_date,
+                      calculateDaysUntilExpiry(b.expiry_date),
+                      b.current_stock_base,
+                      b.cost_per_base_unit,
+                      b.status,
+                    ];
+                  })
+                );
+              }}
+              className="px-3 h-9 rounded-xl bg-card border border-border text-foreground text-xs font-bold flex items-center gap-1.5 hover:bg-muted shrink-0"
+            >
+              <Download size={13} /> Export CSV
+            </button>
 
             <button
               onClick={loadData}

@@ -15,6 +15,7 @@ class Sale extends Model
         'total' => 'float',
         'tax_amount' => 'float',
         'paid_amount' => 'float',
+        'payment_splits' => 'array',
     ];
 
     public function stores() { return $this->belongsTo(Store::class, 'store_id'); }

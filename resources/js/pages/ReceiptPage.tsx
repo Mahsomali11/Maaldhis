@@ -5,6 +5,7 @@ import { useState, useEffect } from 'react';
 import { printReceipt, shareReceipt, type ReceiptFormat } from '@/lib/receipt-printer';
 import { toast } from 'sonner';
 import { api as apiClient } from '@/api';
+import { UnifiedReceiptCard } from '@/components/UnifiedReceipt';
 
 export default function ReceiptPage({ saleId }: { saleId?: string }) {
   const { sales, saleItems, pharmacySales, pharmacySaleItems, customers, payments, currentStore, formatCurrency, user } = useApp();
@@ -66,7 +67,10 @@ export default function ReceiptPage({ saleId }: { saleId?: string }) {
                           id: psi.id,
                           sale_id: psi.pharmacy_sale_id,
                           item_id: psi.medicine_id,
-                          item_name: `${psi.medicine_name} (${psi.unit_name})`,
+                          item_name: psi.medicine_name || 'Medicine',
+                          unit_name: psi.unit_name || null,
+                          batch_number: psi.batch_number || null,
+                          expiry_date: psi.expiry_date || null,
                           quantity: Number(psi.quantity || 1),
                           cost_price: 0,
                           sell_price: Number(psi.unit_price || 0),
@@ -92,7 +96,10 @@ export default function ReceiptPage({ saleId }: { saleId?: string }) {
       id: psi.id,
       sale_id: psi.pharmacy_sale_id,
       item_id: psi.medicine_id,
-      item_name: `${psi.medicine_name} (${psi.unit_name})`,
+      item_name: psi.medicine_name || 'Medicine',
+      unit_name: psi.unit_name || null,
+      batch_number: psi.batch_number || null,
+      expiry_date: psi.expiry_date || null,
       quantity: Number(psi.quantity || 1),
       cost_price: 0,
       sell_price: Number(psi.unit_price || 0),
@@ -103,14 +110,27 @@ export default function ReceiptPage({ saleId }: { saleId?: string }) {
     ? (customers.find(c => c.id === sale.customer_id) || (sale.patient_name ? ({ name: sale.patient_name } as any) : null))
     : (sale.patient_name ? ({ name: sale.patient_name } as any) : null);
 
-  const salePayment = payments.find(p =>
+  const salePayments = payments.filter(p =>
     (p.sale_id === sale.id && p.payment_type === 'sale') ||
     (p.payment_type === 'pharmacy_sale' && p.reference === sale.receipt_no)
   );
+  const salePayment = salePayments[0];
+  const rawSplits = Array.isArray(sale.payment_splits) && sale.payment_splits.length > 0
+    ? sale.payment_splits
+    : (salePayments.length > 1
+        ? salePayments.map(p => ({
+            payment_account_id: p.payment_account_id || null,
+            account_name: (p.payment_account_id && paymentAccounts.find(pa => pa.id === p.payment_account_id)?.account_name) || p.method,
+            method: p.method,
+            amount: Number(p.amount),
+          }))
+        : []);
   const usedAccountId = sale.payment_account_id || salePayment?.payment_account_id;
-  const paymentMethod = usedAccountId 
-    ? (paymentAccounts.find(p => p.id === usedAccountId)?.account_name || 'Card/Transfer')
-    : (salePayment ? salePayment.method : sale.sale_type);
+  const paymentMethod = rawSplits.length > 1
+    ? rawSplits.map((sp: any) => sp.account_name || sp.method).join(' + ')
+    : (usedAccountId
+        ? (paymentAccounts.find(p => p.id === usedAccountId)?.account_name || 'Card/Transfer')
+        : (salePayment ? salePayment.method : sale.sale_type));
 
   const receiptData = {
     sale,
@@ -120,6 +140,7 @@ export default function ReceiptPage({ saleId }: { saleId?: string }) {
     cashierName: user?.full_name || '',
     formatCurrency,
     paymentMethod,
+    paymentSplits: rawSplits,
   };
 
   const handlePrint = (format: ReceiptFormat) => {
@@ -130,7 +151,7 @@ export default function ReceiptPage({ saleId }: { saleId?: string }) {
 
   const handleShare = async () => {
     const result = await shareReceipt(receiptData);
-    if (result === 'copied') toast.success('Receipt copied to clipboard!');
+    if (result === 'downloaded') toast.success(`Receipt-${sale.receipt_no}.pdf downloaded — ready to share.`);
   };
 
   const openFormatPicker = (action: 'print' | 'download') => {
@@ -146,163 +167,34 @@ export default function ReceiptPage({ saleId }: { saleId?: string }) {
     <div className="min-h-screen bg-[#F8F9FA] dark:bg-background py-10 px-4 flex justify-center">
       <div className="w-full max-w-4xl flex flex-col lg:flex-row gap-8 items-center lg:items-start justify-center">
         
-        {/* LEFT SIDE: Receipt Preview */}
-        <div className="w-full max-w-[380px] bg-card rounded-2xl p-8 shadow-xl border border-border relative overflow-hidden shrink-0">
-        
-        {/* Receipt Zig-Zag Top (Purely CSS) */}
-        <div className="absolute top-0 left-0 right-0 h-2 w-full" style={{ background: 'radial-gradient(circle at 10px 0, transparent 0, transparent 10px, var(--card) 10px) repeat-x', backgroundSize: '20px 20px', backgroundPosition: '-10px -10px', display: 'none' }}></div>
+        {/* LEFT SIDE: Unified Receipt Preview */}
+        <div className="w-full max-w-[380px] bg-card rounded-2xl p-6 shadow-xl border border-border relative overflow-hidden shrink-0">
+          <UnifiedReceiptCard
+            sale={sale}
+            items={items}
+            customer={customer || null}
+            store={currentStore}
+            cashierName={user?.full_name || ''}
+            formatCurrency={formatCurrency}
+            paymentMethod={paymentMethod}
+            paymentSplits={rawSplits}
+            showSuccessBadge={true}
+            title={sale.is_pharmacy_sale ? 'Dispensation Successful!' : 'Sale Complete'}
+          />
 
-        <div className="flex justify-center mb-5">
-          <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center ring-4 ring-primary/5">
-            <Check size={32} className="text-primary" />
-          </div>
-        </div>
-        
-        <h2 className="text-center text-2xl font-black tracking-tight text-foreground mb-1 capitalize">Sale Complete</h2>
-        <p className="text-center text-sm font-medium text-muted-foreground mb-6 bg-muted/50 py-1 px-3 rounded-full inline-block mx-auto max-w-fit flex items-center justify-center self-center">Receipt #{sale.receipt_no}</p>
-
-        <div className="border-t-2 border-dashed border-border/60 pt-5">
-          {/* Store Logo */}
-          {storeLogo ? (
-            <div className="flex justify-center mb-4">
-              <img src={storeLogo} alt={currentStore?.store_name} className="w-16 h-16 object-contain rounded-xl" />
-            </div>
-          ) : (
-            <div className="flex justify-center mb-4">
-              <div className="w-16 h-16 rounded-xl bg-primary/10 flex items-center justify-center">
-                <span className="text-xl font-black text-primary">{storeInitials}</span>
-              </div>
+          {sale.status === 'returned' && (
+            <div className="mt-4 bg-destructive/10 border border-destructive/20 rounded-xl px-4 py-3 text-center">
+              <span className="text-destructive font-black capitalize tracking-widest text-sm">REFUNDED</span>
             </div>
           )}
 
-          {template === 'classic' && (
-            <div className="flex justify-between items-start w-full gap-2">
-              {/* LEFT COLUMN: Store Details */}
-              <div className="flex flex-col text-left space-y-0.5 max-w-[55%]">
-                <div className="text-base font-bold text-foreground leading-tight">{currentStore?.store_name}</div>
-                {currentStore?.location && <div className="text-sm font-medium text-muted-foreground">{currentStore.location}</div>}
-                {currentStore?.phone && <div className="text-sm font-medium text-muted-foreground">Tel: {currentStore.phone}</div>}
-              </div>
-
-              {/* RIGHT COLUMN: Transaction Meta */}
-              <div className="flex flex-col text-right space-y-0.5 max-w-[45%]">
-                {currentStore?.store_code && <div className="text-xs font-semibold text-muted-foreground/80">ID: {currentStore.store_code}</div>}
-                <div className="text-xs font-semibold text-muted-foreground/80">{new Date(sale.sold_at).toLocaleString()}</div>
-                <div className="text-xs font-medium text-muted-foreground">Cashier: {user?.full_name}</div>
-              </div>
-            </div>
-          )}
-
-          {template === 'modern' && (
-            <div className="flex flex-col items-center justify-center text-center space-y-1">
-              <div className="text-lg font-black text-foreground  capitalize tracking-wider">{currentStore?.store_name}</div>
-              <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-                {currentStore?.location && <span>{currentStore.location}</span>}
-                {currentStore?.location && currentStore?.phone && <span>&bull;</span>}
-                {currentStore?.phone && <span>Tel: {currentStore.phone}</span>}
-              </div>
-              {currentStore?.store_code && <div className="text-xs font-medium text-muted-foreground">ID: {currentStore.store_code}</div>}
-              
-              <div className="w-8 h-[2px] bg-border my-2"></div>
-              
-              <div className="text-xs font-bold text-muted-foreground">{new Date(sale.sold_at).toLocaleString()}</div>
-              <div className="text-xs font-medium text-muted-foreground">Cashier: {user?.full_name}</div>
-            </div>
-          )}
-
-          {template === 'compact' && (
-            <div className="flex flex-col text-left space-y-0.5">
-              <div className="text-base font-bold text-foreground">{currentStore?.store_name}</div>
-              <div className="text-xs text-muted-foreground">
-                {currentStore?.location}{currentStore?.location && currentStore?.phone ? ' | ' : ''}{currentStore?.phone ? `Tel: ${currentStore.phone}` : ''}
-              </div>
-              {currentStore?.store_code && <div className="text-xs text-muted-foreground">ID: {currentStore.store_code}</div>}
-              
-              <div className="text-xs font-medium text-muted-foreground mt-3">
-                Date: {new Date(sale.sold_at).toLocaleString()}
-              </div>
-              <div className="text-xs font-medium text-muted-foreground">
-                Cashier: {user?.full_name}
-              </div>
-            </div>
-          )}
-          
-          {customer && (
-            <div className="text-center text-sm font-semibold text-foreground mt-4 bg-muted/30 py-1.5 rounded-lg">
-              Customer: {customer.name}{customer.phone ? ` (${customer.phone})` : ''}
-            </div>
-          )}
-        </div>
-
-        <div className="border-t-2 border-dashed border-border/60 mt-5 pt-5 space-y-3">
-          {items.map(item => (
-            <div key={item.id} className="flex justify-between items-start text-sm">
-              <div className="flex-1 min-w-0 pr-3">
-                <span className="text-foreground font-semibold line-clamp-2 leading-tight">{item.item_name}</span>
-                <span className="text-xs font-bold text-muted-foreground mt-0.5 block">{item.quantity} × {formatCurrency(item.sell_price)}</span>
-              </div>
-              <span className="text-foreground font-bold">{formatCurrency(item.line_total)}</span>
-            </div>
-          ))}
-        </div>
-
-        <div className="border-t-2 border-dashed border-border/60 mt-5 pt-5 space-y-2">
-          {(sale.discount > 0 || sale.tax > 0) && (
-            <div className="flex justify-between text-sm">
-              <span className="text-muted-foreground font-medium">Subtotal</span>
-              <span className="text-foreground font-semibold">{formatCurrency(sale.subtotal)}</span>
-            </div>
-          )}
-          {sale.discount > 0 && (
-            <div className="flex justify-between text-sm">
-              <span className="text-muted-foreground font-medium">Discount</span>
-              <span className="text-destructive font-bold">-{formatCurrency(sale.discount)}</span>
-            </div>
-          )}
-          {sale.tax > 0 && (
-            <div className="flex justify-between text-sm">
-              <span className="text-muted-foreground font-medium">Tax {sale.tax_rate ? `(${sale.tax_rate}%)` : ''}</span>
-              <span className="text-foreground font-semibold">{formatCurrency(sale.tax)}</span>
-            </div>
-          )}
-          <div className="flex justify-between items-end pt-2 pb-2">
-            <span className="text-foreground font-bold">Total</span>
-            <span className="text-foreground font-black text-2xl tracking-tight leading-none">{formatCurrency(sale.total)}</span>
-          </div>
-          
-          <div className="bg-muted/30 rounded-xl p-3 space-y-1.5 mt-2">
-            <div className="flex justify-between text-sm">
-              <span className="text-muted-foreground font-medium">Paid ({paymentMethod.toUpperCase()})</span>
-              <span className="text-primary font-bold">{formatCurrency(sale.paid_amount)}</span>
-            </div>
-            {sale.outstanding_amount > 0 && (
-              <div className="flex justify-between text-sm">
-                <span className="text-muted-foreground font-medium">Credit Balance</span>
-                <span className="text-destructive font-bold">{formatCurrency(sale.outstanding_amount)}</span>
-              </div>
+          <div className="mt-6 space-y-1.5">
+            <p className="text-center text-xs font-medium text-foreground">{currentStore?.receipt_thank_you_message || 'Thank you for your purchase!'}</p>
+            {currentStore?.receipt_footer_text && (
+              <p className="text-center text-xs text-muted-foreground">{currentStore.receipt_footer_text}</p>
             )}
-            {sale.paid_amount > sale.total && sale.outstanding_amount <= 0 && (
-              <div className="flex justify-between text-sm pt-1 border-t border-border/50">
-                <span className="text-muted-foreground font-medium">Change Due</span>
-                <span className="text-foreground font-bold">{formatCurrency(sale.paid_amount - sale.total)}</span>
-              </div>
-            )}
+            <p className="text-center text-[10px] font-bold capitalize tracking-widest text-muted-foreground/40 mt-4">Powered by Maaldhis</p>
           </div>
-        </div>
-
-        {sale.status === 'returned' && (
-          <div className="mt-4 bg-destructive/10 border border-destructive/20 rounded-xl px-4 py-3 text-center">
-            <span className="text-destructive font-black capitalize tracking-widest text-sm">REFUNDED</span>
-          </div>
-        )}
-
-        <div className="mt-6 space-y-1.5">
-          <p className="text-center text-xs font-medium text-foreground">{currentStore?.receipt_thank_you_message || 'Thank you for your purchase!'}</p>
-          {currentStore?.receipt_footer_text && (
-            <p className="text-center text-xs text-muted-foreground">{currentStore.receipt_footer_text}</p>
-          )}
-          <p className="text-center text-[10px] font-bold capitalize tracking-widest text-muted-foreground/40  mt-4">Powered by Maaldhis</p>
-        </div>
         </div>
 
         {/* RIGHT SIDE: Action Buttons */}

@@ -294,12 +294,18 @@ class PurchaseController extends Controller
             $itemsData = [];
 
             foreach ($request->items as $item) {
+                $batchNumber = trim((string) ($item['batch_number'] ?? ''));
+                $expiryDate = !empty($item['expiry_date']) ? date('Y-m-d', strtotime((string) $item['expiry_date'])) : null;
+
                 if ($isPharmacyStore && $request->status === 'completed') {
-                    if (empty(trim((string) ($item['batch_number'] ?? ''))) || empty($item['expiry_date'])) {
+                    if (empty($expiryDate)) {
                         DB::rollBack();
                         return response()->json([
-                            'error' => 'Batch Number and Expiry Date are required for every medicine when completing a pharmacy purchase.',
+                            'error' => 'Expiry Date is required for every medicine when completing a pharmacy purchase.',
                         ], 422);
+                    }
+                    if ($batchNumber === '') {
+                        $batchNumber = 'PUR-' . date('Y') . '-' . random_int(1000, 9999);
                     }
                 }
 
@@ -315,8 +321,8 @@ class PurchaseController extends Controller
                     'unit_id' => $item['unit_id'] ?? null,
                     'unit_name' => $item['unit_name'] ?? null,
                     'conversion_factor' => ($isGroceryStore || $isPharmacyStore) ? ($item['conversion_factor'] ?? null) : 1.0,
-                    'batch_number' => isset($item['batch_number']) ? trim((string) $item['batch_number']) : null,
-                    'expiry_date' => !empty($item['expiry_date']) ? date('Y-m-d', strtotime((string) $item['expiry_date'])) : null,
+                    'batch_number' => $batchNumber !== '' ? $batchNumber : null,
+                    'expiry_date' => $expiryDate,
                     'subtotal' => $subtotal,
                 ];
             }

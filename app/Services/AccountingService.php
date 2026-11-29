@@ -617,19 +617,58 @@ class AccountingService
 
         $lines = [];
         if ($paid >= 0.005) {
-            $cashAcc = $this->resolveCashOrPaymentCoaAccount(
-                $storeId,
-                $sale->payment_account_id ? (string) $sale->payment_account_id : null,
-                $sale->sale_type ?? 'cash'
-            );
-            $lines[] = [
-                'account_id' => $cashAcc->id,
-                'debit' => $paid,
-                'credit' => 0,
-                'party_type' => $sale->customer_id ? 'customer' : null,
-                'party_id' => $sale->customer_id ? (string) $sale->customer_id : null,
-                'description' => "POS Receipt {$sale->receipt_no} payment",
-            ];
+            $splits = is_array($sale->payment_splits) ? $sale->payment_splits : [];
+            $remainingToAllocate = $paid;
+            $allocatedAnySplit = false;
+
+            if (!empty($splits)) {
+                foreach ($splits as $sp) {
+                    if ($remainingToAllocate < 0.005) {
+                        break;
+                    }
+                    $spAmount = round(max(0.0, (float) ($sp['amount'] ?? 0)), 2);
+                    if ($spAmount < 0.005) {
+                        continue;
+                    }
+                    $alloc = round(min($spAmount, $remainingToAllocate), 2);
+                    if ($alloc < 0.005) {
+                        continue;
+                    }
+                    $remainingToAllocate = round(max(0.0, $remainingToAllocate - $alloc), 2);
+                    $allocatedAnySplit = true;
+
+                    $spAccountId = !empty($sp['payment_account_id']) ? (string) $sp['payment_account_id'] : null;
+                    $spMethod = (string) ($sp['method'] ?? $sp['account_name'] ?? 'cash');
+                    $spLabel = trim((string) ($sp['account_name'] ?? $spMethod)) ?: 'Payment';
+                    $cashAcc = $this->resolveCashOrPaymentCoaAccount($storeId, $spAccountId, $spMethod);
+
+                    $lines[] = [
+                        'account_id' => $cashAcc->id,
+                        'debit' => $alloc,
+                        'credit' => 0,
+                        'party_type' => $sale->customer_id ? 'customer' : null,
+                        'party_id' => $sale->customer_id ? (string) $sale->customer_id : null,
+                        'description' => "POS Receipt {$sale->receipt_no} payment ({$spLabel})",
+                    ];
+                }
+            }
+
+            if (!$allocatedAnySplit || $remainingToAllocate >= 0.005) {
+                $fallbackAmount = $allocatedAnySplit ? $remainingToAllocate : $paid;
+                $cashAcc = $this->resolveCashOrPaymentCoaAccount(
+                    $storeId,
+                    $sale->payment_account_id ? (string) $sale->payment_account_id : null,
+                    $sale->sale_type ?? 'cash'
+                );
+                $lines[] = [
+                    'account_id' => $cashAcc->id,
+                    'debit' => $fallbackAmount,
+                    'credit' => 0,
+                    'party_type' => $sale->customer_id ? 'customer' : null,
+                    'party_id' => $sale->customer_id ? (string) $sale->customer_id : null,
+                    'description' => "POS Receipt {$sale->receipt_no} payment",
+                ];
+            }
         }
 
         if ($outstanding >= 0.005) {
@@ -1820,6 +1859,45 @@ class AccountingService
                 ? "Opening Inventory Valuation Initialization (Aligned with Stock Report)"
                 : "Inventory Valuation Reconciliation Adjustment (Aligned with Stock Report)",
             'created_by' => $userId ?? ($store->owner_user_id ? (string) $store->owner_user_id : null),
+        ], $lines);
+    }
+
+    /**
+     * Post a balanced Inventory Reconciliation Adjustment journal (Dr/Cr Inventory 1200 vs COGS 5000).
+     */
+    public function postInventoryAdjustmentJournal(
+        string $storeId,
+        string $reconciliationId,
+        float $varianceValue,
+        string $memo,
+        ?string $userId = null
+    ): ?JournalEntry {
+        $absVal = round(abs($varianceValue), 2);
+        if (!self::accountingTablesExist() || $absVal < 0.005) {
+            return null;
+        }
+
+        $this->ensureStoreCoaSeeded($storeId);
+        $invAcc = $this->getCoaAccountByCode($storeId, self::CODE_INVENTORY);
+        $cogsAcc = $this->getCoaAccountByCode($storeId, self::CODE_COGS);
+
+        $lines = $varianceValue > 0
+            ? [
+                ['account_id' => $invAcc->id, 'debit' => $absVal, 'credit' => 0, 'description' => $memo],
+                ['account_id' => $cogsAcc->id, 'debit' => 0, 'credit' => $absVal, 'description' => $memo],
+            ]
+            : [
+                ['account_id' => $cogsAcc->id, 'debit' => $absVal, 'credit' => 0, 'description' => $memo],
+                ['account_id' => $invAcc->id, 'debit' => 0, 'credit' => $absVal, 'description' => $memo],
+            ];
+
+        return $this->postJournalEntry($storeId, [
+            'entry_date' => now()->toDateString(),
+            'reference_type' => 'pharmacy_reconciliation',
+            'reference_id' => $reconciliationId,
+            'event_key' => 'pharm_recon_' . $reconciliationId,
+            'memo' => $memo,
+            'created_by' => $userId,
         ], $lines);
     }
 }

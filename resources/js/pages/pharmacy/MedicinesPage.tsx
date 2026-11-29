@@ -1,28 +1,25 @@
 import { useState, useEffect, useMemo } from 'react';
-import { router } from '@inertiajs/react';
+import { router, usePage } from '@inertiajs/react';
 import { useApp } from '@/context/AppContext';
 import { api } from '@/api';
 import PageHeader from '@/components/PageHeader';
 import {
   Pill, Plus, Search, Filter, Edit2, Trash2, Layers, Check, X,
-  AlertCircle, Package, ArrowLeft, RefreshCw, Barcode, ShieldAlert, Calendar
+  AlertCircle, Package, ArrowLeft, RefreshCw, Barcode, ShieldAlert, Calendar, AlertTriangle
 } from 'lucide-react';
 import {
   PharmacyMedicine, PharmacyUnit, PharmacyBatch,
   formatMultiUnitStock, calculateDaysUntilExpiry
 } from '@/lib/pharmacy';
+import {
+  PackagingUnitTier,
+  getLargestUnitIndex,
+  deriveTierPricesFromLargest,
+  computeBaseCostPerUnit,
+} from '@/lib/pharmacy-pricing';
 import { toast } from 'sonner';
 
-interface PackagingUnitDraft {
-  id?: string;
-  unit_name: string;
-  is_base_unit: boolean;
-  multiplier_to_base: number;
-  price: number;
-  cost_price: number;
-  barcode?: string;
-  is_default_selling: boolean;
-}
+type PackagingUnitDraft = PackagingUnitTier;
 
 function getDefaultBatchExpiryDate(): string {
   const futureDate = new Date();
@@ -66,6 +63,7 @@ const COMMON_CATEGORIES = [
 
 export default function MedicinesPage() {
   const { currentStore, formatCurrency, user, refreshData } = useApp();
+  const { url } = usePage();
   const navigate = (url: string) => router.visit(url);
   const canWriteCatalog = !['dispensary_tech', 'dispenser', 'cashier', 'billing_clerk'].includes(user?.role || '');
 
@@ -75,6 +73,17 @@ export default function MedicinesPage() {
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [lowStockOnly, setLowStockOnly] = useState(() => {
+    const query = url.includes('?') ? url.split('?')[1] : '';
+    return new URLSearchParams(query).get('filter') === 'low_stock';
+  });
+
+  useEffect(() => {
+    const query = url.includes('?') ? url.split('?')[1] : '';
+    if (new URLSearchParams(query).get('filter') === 'low_stock') {
+      setLowStockOnly(true);
+    }
+  }, [url]);
 
   // Modal State
   const [showModal, setShowModal] = useState(false);
@@ -90,6 +99,8 @@ export default function MedicinesPage() {
   const [strength, setStrength] = useState('500mg');
   const [manufacturer, setManufacturer] = useState('');
   const [requiresPrescription, setRequiresPrescription] = useState(false);
+  const [isControlled, setIsControlled] = useState(false);
+  const [isHighAlert, setIsHighAlert] = useState(false);
   const [reorderLevel, setReorderLevel] = useState('10');
   const [storageConditions, setStorageConditions] = useState('Room Temperature (15-25°C)');
   const [description, setDescription] = useState('');
@@ -98,9 +109,11 @@ export default function MedicinesPage() {
   // Default: Box (100 tablets), Strip (10 tablets), Tablet (1 tablet)
   const [packagingUnits, setPackagingUnits] = useState<PackagingUnitDraft[]>([
     { unit_name: 'Box', is_base_unit: false, multiplier_to_base: 100, price: 15.00, cost_price: 10.00, is_default_selling: false },
-    { unit_name: 'Strip', is_base_unit: false, multiplier_to_base: 10, price: 1.80, cost_price: 1.20, is_default_selling: true },
-    { unit_name: 'Tablet', is_base_unit: true, multiplier_to_base: 1, price: 0.20, cost_price: 0.12, is_default_selling: false },
+    { unit_name: 'Strip', is_base_unit: false, multiplier_to_base: 10, price: 1.50, cost_price: 1.00, is_default_selling: true },
+    { unit_name: 'Tablet', is_base_unit: true, multiplier_to_base: 1, price: 0.15, cost_price: 0.10, is_default_selling: false },
   ]);
+  const [manualCostOverrides, setManualCostOverrides] = useState<Set<number>>(() => new Set());
+  const [manualPriceOverrides, setManualPriceOverrides] = useState<Set<number>>(() => new Set());
 
   // Initial / Direct Stock & Batch Fields
   const [stockQuantity, setStockQuantity] = useState('0');
@@ -133,6 +146,10 @@ export default function MedicinesPage() {
     loadData();
   }, [currentStore?.id]);
 
+  const largestUnitIndex = useMemo(() => getLargestUnitIndex(packagingUnits), [packagingUnits]);
+  const largestUnit = largestUnitIndex >= 0 ? packagingUnits[largestUnitIndex] : undefined;
+  const baseUnitDraft = useMemo(() => packagingUnits.find(u => u.is_base_unit), [packagingUnits]);
+
   const safeStockUnitIdx = getSafeUnitIndex(stockEntryUnitIndex, packagingUnits);
   const selectedStockUnit = packagingUnits[safeStockUnitIdx];
   const editingActiveBatchCount = useMemo(() => {
@@ -161,9 +178,11 @@ export default function MedicinesPage() {
     setDescription('');
     setPackagingUnits([
       { unit_name: 'Box', is_base_unit: false, multiplier_to_base: 100, price: 15.00, cost_price: 10.00, is_default_selling: false },
-      { unit_name: 'Strip', is_base_unit: false, multiplier_to_base: 10, price: 1.80, cost_price: 1.20, is_default_selling: true },
-      { unit_name: 'Tablet', is_base_unit: true, multiplier_to_base: 1, price: 0.20, cost_price: 0.12, is_default_selling: false },
+      { unit_name: 'Strip', is_base_unit: false, multiplier_to_base: 10, price: 1.50, cost_price: 1.00, is_default_selling: true },
+      { unit_name: 'Tablet', is_base_unit: true, multiplier_to_base: 1, price: 0.15, cost_price: 0.10, is_default_selling: false },
     ]);
+    setManualCostOverrides(new Set());
+    setManualPriceOverrides(new Set());
     setStockQuantity('0');
     setStockEntryUnitIndex(2);
     setInitialEditingBaseStock(0);
@@ -183,22 +202,32 @@ export default function MedicinesPage() {
     setStrength(med.strength || '');
     setManufacturer(med.manufacturer || '');
     setRequiresPrescription(med.requires_prescription);
+    setIsControlled(Boolean(med.is_controlled));
+    setIsHighAlert(Boolean(med.is_high_alert));
     setReorderLevel(String(med.reorder_level || 10));
     setStorageConditions(med.storage_conditions || 'Room Temperature (15-25°C)');
     setDescription(med.description || '');
 
+    const medBatchesForCost = batches.filter(b => b.medicine_id === med.id && Number(b.cost_per_base_unit || 0) > 0);
+    const fallbackBaseCost = medBatchesForCost.length > 0 ? Number(medBatchesForCost[0].cost_per_base_unit) : 0;
+
     const existingUnits = units.filter(u => u.medicine_id === med.id);
     if (existingUnits.length > 0) {
-      const mapped = existingUnits.map(u => ({
-        id: u.id,
-        unit_name: u.unit_name,
-        is_base_unit: u.is_base_unit,
-        multiplier_to_base: u.multiplier_to_base,
-        price: u.price,
-        cost_price: u.cost_price || 0,
-        barcode: u.barcode || '',
-        is_default_selling: u.is_default_selling,
-      }));
+      const mapped = existingUnits.map(u => {
+        const mult = Math.max(1, Number(u.multiplier_to_base) || 1);
+        const rawCost = Number(u.cost_price || 0);
+        const effectiveCost = rawCost > 0 ? rawCost : (fallbackBaseCost > 0 ? Number((fallbackBaseCost * mult).toFixed(2)) : 0);
+        return {
+          id: u.id,
+          unit_name: u.unit_name,
+          is_base_unit: u.is_base_unit,
+          multiplier_to_base: u.multiplier_to_base,
+          price: u.price,
+          cost_price: effectiveCost,
+          barcode: u.barcode || '',
+          is_default_selling: u.is_default_selling,
+        };
+      });
       setPackagingUnits(mapped);
       const baseIdx = mapped.findIndex(u => u.is_base_unit);
       setStockEntryUnitIndex(baseIdx >= 0 ? baseIdx : mapped.length - 1);
@@ -208,6 +237,8 @@ export default function MedicinesPage() {
       ]);
       setStockEntryUnitIndex(0);
     }
+    setManualCostOverrides(new Set());
+    setManualPriceOverrides(new Set());
 
     const activeBatches = batches.filter(b => b.medicine_id === med.id && b.status === 'active');
     const existingBaseStock = Number(
@@ -228,10 +259,13 @@ export default function MedicinesPage() {
   };
 
   const handleAddUnitRow = () => {
-    setPackagingUnits(prev => [
-      ...prev,
-      { unit_name: '', is_base_unit: false, multiplier_to_base: 1, price: 0, cost_price: 0, is_default_selling: false }
-    ]);
+    setPackagingUnits(prev => {
+      const next = [
+        ...prev,
+        { unit_name: '', is_base_unit: false, multiplier_to_base: 1, price: 0, cost_price: 0, is_default_selling: false }
+      ];
+      return deriveTierPricesFromLargest(next, getLargestUnitIndex(next), manualCostOverrides, manualPriceOverrides);
+    });
   };
 
   const handleRemoveUnitRow = (index: number) => {
@@ -239,8 +273,23 @@ export default function MedicinesPage() {
       toast.error('At least one packaging unit is required.');
       return;
     }
+    const shiftOverrides = (set: Set<number>) => {
+      const next = new Set<number>();
+      set.forEach(i => {
+        if (i < index) next.add(i);
+        else if (i > index) next.add(i - 1);
+      });
+      return next;
+    };
+    const nextCostOverrides = shiftOverrides(manualCostOverrides);
+    const nextPriceOverrides = shiftOverrides(manualPriceOverrides);
+    setManualCostOverrides(nextCostOverrides);
+    setManualPriceOverrides(nextPriceOverrides);
+
     const nextUnits = packagingUnits.filter((_, i) => i !== index);
-    setPackagingUnits(nextUnits);
+    setPackagingUnits(
+      deriveTierPricesFromLargest(nextUnits, getLargestUnitIndex(nextUnits), nextCostOverrides, nextPriceOverrides)
+    );
     setStockEntryUnitIndex(prev => {
       if (prev === index) return getSafeUnitIndex(-1, nextUnits);
       if (prev > index) return prev - 1;
@@ -249,11 +298,55 @@ export default function MedicinesPage() {
   };
 
   const handleSetBaseUnit = (index: number) => {
-    setPackagingUnits(prev => prev.map((u, i) => ({
-      ...u,
-      is_base_unit: i === index,
-      multiplier_to_base: i === index ? 1 : (u.multiplier_to_base <= 1 ? 10 : u.multiplier_to_base),
-    })));
+    setPackagingUnits(prev => {
+      const updated = prev.map((u, i) => ({
+        ...u,
+        is_base_unit: i === index,
+        multiplier_to_base: i === index ? 1 : (u.multiplier_to_base <= 1 ? 10 : u.multiplier_to_base),
+      }));
+      return deriveTierPricesFromLargest(updated, getLargestUnitIndex(updated), manualCostOverrides, manualPriceOverrides);
+    });
+  };
+
+  const handleUpdateUnitCost = (idx: number, val: number) => {
+    const safeVal = Number.isFinite(val) && val >= 0 ? val : 0;
+    if (idx === largestUnitIndex) {
+      setPackagingUnits(prev => {
+        const updated = prev.map((item, i) => (i === idx ? { ...item, cost_price: safeVal } : item));
+        return deriveTierPricesFromLargest(updated, getLargestUnitIndex(updated), manualCostOverrides, manualPriceOverrides);
+      });
+      return;
+    }
+    setManualCostOverrides(prev => new Set(prev).add(idx));
+    setPackagingUnits(prev => prev.map((item, i) => (i === idx ? { ...item, cost_price: safeVal } : item)));
+  };
+
+  const handleUpdateUnitSellPrice = (idx: number, val: number) => {
+    const safeVal = Number.isFinite(val) && val >= 0 ? val : 0;
+    if (idx === largestUnitIndex) {
+      setPackagingUnits(prev => {
+        const updated = prev.map((item, i) => (i === idx ? { ...item, price: safeVal } : item));
+        return deriveTierPricesFromLargest(updated, getLargestUnitIndex(updated), manualCostOverrides, manualPriceOverrides);
+      });
+      return;
+    }
+    setManualPriceOverrides(prev => new Set(prev).add(idx));
+    setPackagingUnits(prev => prev.map((item, i) => (i === idx ? { ...item, price: safeVal } : item)));
+  };
+
+  const handleUpdateUnitMultiplier = (idx: number, val: number) => {
+    const safeMult = Number.isFinite(val) && val >= 1 ? val : 1;
+    setPackagingUnits(prev => {
+      const updated = prev.map((item, i) => (i === idx ? { ...item, multiplier_to_base: safeMult } : item));
+      return deriveTierPricesFromLargest(updated, getLargestUnitIndex(updated), manualCostOverrides, manualPriceOverrides);
+    });
+  };
+
+  const handleResetAutoPricing = () => {
+    const empty = new Set<number>();
+    setManualCostOverrides(empty);
+    setManualPriceOverrides(empty);
+    setPackagingUnits(prev => deriveTierPricesFromLargest(prev, getLargestUnitIndex(prev), empty, empty));
   };
 
   const handleSetDefaultSelling = (index: number) => {
@@ -417,7 +510,7 @@ export default function MedicinesPage() {
     }
 
     const targetBaseStock = calculateBaseStock(stockQuantity, selectedStockUnit);
-    const baseCostPerUnit = (Number(baseUnit.cost_price) || 0) / (Math.max(1, Number(baseUnit.multiplier_to_base) || 1));
+    const baseCostPerUnit = computeBaseCostPerUnit(packagingUnits, baseUnit, manualCostOverrides);
 
     try {
       const medPayload = {
@@ -431,6 +524,8 @@ export default function MedicinesPage() {
         strength: strength.trim(),
         manufacturer: manufacturer.trim() || null,
         requires_prescription: requiresPrescription,
+        is_controlled: isControlled,
+        is_high_alert: isHighAlert,
         reorder_level: parseFloat(reorderLevel) || 10,
         storage_conditions: storageConditions,
         description: description.trim() || null,
@@ -481,6 +576,16 @@ export default function MedicinesPage() {
         Boolean(editingMedicine)
       );
 
+      // Heal any existing batches for this medicine that are missing cost_per_base_unit
+      if (baseCostPerUnit > 0) {
+        const zeroCostBatches = batches.filter(
+          b => b.medicine_id === medicineId && Number(b.cost_per_base_unit || 0) <= 0
+        );
+        for (const zb of zeroCostBatches) {
+          await api.from('pharmacy_batches').update({ cost_per_base_unit: baseCostPerUnit }).eq('id', zb.id);
+        }
+      }
+
       toast.success(editingMedicine ? 'Medicine & stock updated successfully!' : 'Medicine created with opening stock!');
       setShowModal(false);
       await loadData();
@@ -502,6 +607,20 @@ export default function MedicinesPage() {
     }
   };
 
+  const getSellableBaseStock = (medId: string): number => {
+    return batches
+      .filter(b => b.medicine_id === medId && b.status === 'active' && b.current_stock_base > 0 && calculateDaysUntilExpiry(b.expiry_date) > 0)
+      .reduce((acc, b) => acc + (Number(b.current_stock_base) || 0), 0);
+  };
+
+  const lowStockCount = useMemo(() => {
+    return medicines.filter((m) => {
+      const stock = getSellableBaseStock(m.id);
+      const threshold = Math.max(1, Number(m.reorder_level ?? 10));
+      return stock <= threshold;
+    }).length;
+  }, [medicines, batches]);
+
   // Filtered List
   const filteredMedicines = useMemo(() => {
     return medicines.filter((m) => {
@@ -511,9 +630,12 @@ export default function MedicinesPage() {
         (m.barcode && m.barcode.toLowerCase().includes(searchTerm.toLowerCase())) ||
         (m.strength && m.strength.toLowerCase().includes(searchTerm.toLowerCase()));
       const matchesCategory = categoryFilter === 'all' || m.category === categoryFilter;
-      return matchesSearch && matchesCategory;
+      const stock = getSellableBaseStock(m.id);
+      const threshold = Math.max(1, Number(m.reorder_level ?? 10));
+      const matchesLowStock = !lowStockOnly || stock <= threshold;
+      return matchesSearch && matchesCategory && matchesLowStock;
     });
-  }, [medicines, searchTerm, categoryFilter]);
+  }, [medicines, batches, searchTerm, categoryFilter, lowStockOnly]);
 
   return (
     <div className="min-h-screen bg-background pb-16">
@@ -548,7 +670,22 @@ export default function MedicinesPage() {
             />
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setLowStockOnly(prev => !prev)}
+              className={`px-3.5 h-11 rounded-xl border text-xs font-bold flex items-center gap-2 transition-all shadow-sm ${
+                lowStockOnly
+                  ? 'bg-amber-600 text-white border-amber-600'
+                  : lowStockCount > 0
+                    ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30 hover:bg-amber-500/20'
+                    : 'bg-card text-muted-foreground border-border hover:text-foreground'
+              }`}
+            >
+              <AlertTriangle size={14} />
+              <span>Low Stock ({lowStockCount})</span>
+            </button>
+
             <select
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value)}
@@ -570,6 +707,22 @@ export default function MedicinesPage() {
           </div>
         </div>
 
+        {lowStockOnly && (
+          <div className="px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300 font-semibold">
+              <AlertTriangle size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>Showing Low Stock medicines only (available stock at or below each medicine&apos;s Low Stock Alert Level).</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLowStockOnly(false)}
+              className="px-3 py-1 rounded-lg bg-background border border-border font-bold text-foreground hover:bg-muted shrink-0"
+            >
+              Show All Medicines
+            </button>
+          </div>
+        )}
+
         {/* Medicines Table */}
         <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-sm">
           <div className="overflow-x-auto">
@@ -588,21 +741,30 @@ export default function MedicinesPage() {
               <tbody className="divide-y divide-border">
                 {filteredMedicines.map((med) => {
                   const medUnits = units.filter(u => u.medicine_id === med.id);
-                  const medBatches = batches.filter(b => b.medicine_id === med.id && b.status === 'active');
-                  const totalBaseStock = medBatches.reduce((acc, b) => acc + (Number(b.current_stock_base) || 0), 0);
+                  const totalBaseStock = getSellableBaseStock(med.id);
                   const stockDisplay = formatMultiUnitStock(totalBaseStock, medUnits);
-                  const isLow = totalBaseStock <= (med.reorder_level || 10);
+                  const threshold = Math.max(1, Number(med.reorder_level ?? 10));
+                  const isLow = totalBaseStock <= threshold;
 
                   return (
-                    <tr key={med.id} className="hover:bg-muted/20 transition-colors">
+                    <tr key={med.id} className={`transition-colors ${isLow ? 'bg-amber-500/5 hover:bg-amber-500/10' : 'hover:bg-muted/20'}`}>
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                          <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${isLow ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'}`}>
                             <Pill size={18} />
                           </div>
                           <div>
-                            <p className="font-bold text-foreground text-sm flex items-center gap-1.5">
+                            <p className="font-bold text-foreground text-sm flex items-center gap-1.5 flex-wrap">
                               <span>{med.brand_name}</span>
+                              {totalBaseStock === 0 ? (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30">
+                                  Out of Stock
+                                </span>
+                              ) : isLow ? (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30">
+                                  Low Stock
+                                </span>
+                              ) : null}
                               {med.barcode && (
                                 <span className="font-mono text-[10px] text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
                                   {med.barcode}
@@ -636,13 +798,29 @@ export default function MedicinesPage() {
                           ))}
                           {medUnits.length === 0 && <span className="text-xs text-muted-foreground">1 Unit default</span>}
                         </div>
+                        {(() => {
+                          const defUnit = medUnits.find(u => u.is_default_selling) || medUnits.find(u => u.is_base_unit) || medUnits[0];
+                          const medBatchCost = Number(batches.find(b => b.medicine_id === med.id && Number(b.cost_per_base_unit || 0) > 0)?.cost_per_base_unit || 0);
+                          const unitCost = defUnit && Number(defUnit.cost_price || 0) > 0
+                            ? Number(defUnit.cost_price)
+                            : (defUnit && medBatchCost > 0 ? Number((medBatchCost * Math.max(1, Number(defUnit.multiplier_to_base) || 1)).toFixed(2)) : 0);
+                          return unitCost > 0 ? (
+                            <p className="text-[10px] text-muted-foreground mt-1">
+                              Cost ({defUnit?.unit_name}): <span className="font-semibold text-foreground">{formatCurrency(unitCost)}</span>
+                            </p>
+                          ) : (
+                            <p className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold mt-1">
+                              Cost price not set
+                            </p>
+                          );
+                        })()}
                       </td>
                       <td className="py-3.5 px-4">
                         <p className={`font-black text-sm ${totalBaseStock === 0 ? 'text-rose-500' : isLow ? 'text-amber-500' : 'text-foreground'}`}>
                           {stockDisplay}
                         </p>
                         <p className="text-[10px] text-muted-foreground font-mono">
-                          {totalBaseStock} base units {totalBaseStock === 0 ? '(Out of stock)' : isLow ? '(Low stock)' : ''}
+                          {totalBaseStock} base units &bull; Alert &le; {threshold}
                         </p>
                       </td>
                       <td className="py-3.5 px-4">
@@ -818,7 +996,7 @@ export default function MedicinesPage() {
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-muted-foreground">Reorder Level</label>
+                  <label className="text-xs font-bold text-muted-foreground">Low Stock Alert Level (Reorder Threshold)</label>
                   <input
                     type="number"
                     min="1"
@@ -826,9 +1004,12 @@ export default function MedicinesPage() {
                     onChange={(e) => setReorderLevel(e.target.value)}
                     className="w-full px-4 h-11 rounded-xl border border-input bg-background text-sm text-foreground shadow-sm focus:outline-none"
                   />
+                  <p className="text-[11px] text-muted-foreground leading-snug">
+                    Alerts you when available stock drops to or below this level.
+                  </p>
                 </div>
 
-                <div className="space-y-1.5 flex flex-col justify-end">
+                <div className="space-y-1.5 flex flex-col justify-end gap-1.5">
                   <label className="p-2.5 rounded-xl border border-input bg-background flex items-center justify-between cursor-pointer">
                     <span className="text-xs font-bold text-foreground">Requires Rx</span>
                     <input
@@ -838,6 +1019,26 @@ export default function MedicinesPage() {
                       className="h-4 w-4 rounded text-primary focus:ring-primary"
                     />
                   </label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="p-2 rounded-xl border border-input bg-background flex items-center justify-between cursor-pointer">
+                      <span className="text-[11px] font-bold text-rose-600 dark:text-rose-400">Controlled</span>
+                      <input
+                        type="checkbox"
+                        checked={isControlled}
+                        onChange={(e) => setIsControlled(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded text-rose-600"
+                      />
+                    </label>
+                    <label className="p-2 rounded-xl border border-input bg-background flex items-center justify-between cursor-pointer">
+                      <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">High-Alert</span>
+                      <input
+                        type="checkbox"
+                        checked={isHighAlert}
+                        onChange={(e) => setIsHighAlert(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded text-amber-600"
+                      />
+                    </label>
+                  </div>
                 </div>
               </div>
 
@@ -863,14 +1064,97 @@ export default function MedicinesPage() {
                   </button>
                 </div>
 
+                {largestUnit && (
+                  <div className="p-3 rounded-xl bg-primary/5 border border-primary/20 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-black text-foreground">
+                          Largest Unit Pricing: {largestUnit.unit_name || 'Largest Tier'} (×{Math.max(1, Number(largestUnit.multiplier_to_base) || 1)} {baseUnitDraft?.unit_name || 'base'})
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          Enter the largest unit&apos;s cost &amp; sell price to auto-divide across smaller packaging tiers.
+                        </p>
+                      </div>
+                      {(manualCostOverrides.size > 0 || manualPriceOverrides.size > 0) && (
+                        <button
+                          type="button"
+                          onClick={handleResetAutoPricing}
+                          className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-background border border-border text-foreground hover:bg-muted transition-colors"
+                        >
+                          Re-sync All Tiers
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-muted-foreground uppercase">
+                          {largestUnit.unit_name || 'Largest Unit'} Cost Price
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={largestUnit.cost_price}
+                          onChange={(e) => handleUpdateUnitCost(largestUnitIndex, parseFloat(e.target.value) || 0)}
+                          className="w-full px-2.5 h-9 rounded-lg border border-input bg-background text-xs font-bold text-foreground"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-muted-foreground uppercase">
+                          {largestUnit.unit_name || 'Largest Unit'} Sell Price
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={largestUnit.price}
+                          onChange={(e) => handleUpdateUnitSellPrice(largestUnitIndex, parseFloat(e.target.value) || 0)}
+                          className="w-full px-2.5 h-9 rounded-lg border border-input bg-background text-xs font-bold text-foreground"
+                        />
+                      </div>
+                    </div>
+
+                    {packagingUnits.length > 1 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+                        <span className="font-bold text-muted-foreground">Derived:</span>
+                        {packagingUnits.map((tier, tIdx) => {
+                          if (tIdx === largestUnitIndex) return null;
+                          const isManual = manualCostOverrides.has(tIdx) || manualPriceOverrides.has(tIdx);
+                          return (
+                            <span
+                              key={tIdx}
+                              className="px-2 py-0.5 rounded-md bg-background border border-border text-foreground font-medium"
+                            >
+                              {tier.unit_name || `Tier ${tIdx + 1}`} (×{Math.max(1, Number(tier.multiplier_to_base) || 1)}): Cost {formatCurrency(Number(tier.cost_price) || 0)} · Sell {formatCurrency(Number(tier.price) || 0)}
+                              {isManual ? ' (Manual)' : ''}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="space-y-2 mt-2">
-                  {packagingUnits.map((u, idx) => (
+                  {packagingUnits.map((u, idx) => {
+                    const isLargest = idx === largestUnitIndex;
+                    const isManualCost = !isLargest && manualCostOverrides.has(idx);
+                    const isManualPrice = !isLargest && manualPriceOverrides.has(idx);
+                    return (
                     <div
                       key={idx}
                       className="p-3 rounded-xl bg-card border border-border flex flex-col sm:flex-row items-start sm:items-center gap-3 text-xs"
                     >
                       <div className="w-full sm:w-28 space-y-1">
-                        <label className="text-[10px] font-bold text-muted-foreground uppercase">Unit Name</label>
+                        <label className="text-[10px] font-bold text-muted-foreground uppercase flex items-center gap-1">
+                          <span>Unit Name</span>
+                          {isLargest && (
+                            <span className="px-1.5 py-0.2 rounded bg-primary/15 text-primary text-[9px] font-black">
+                              LARGEST
+                            </span>
+                          )}
+                        </label>
                         <input
                           type="text"
                           required
@@ -892,25 +1176,45 @@ export default function MedicinesPage() {
                           step="1"
                           disabled={u.is_base_unit}
                           value={u.multiplier_to_base}
-                          onChange={(e) => {
-                            const val = parseFloat(e.target.value) || 1;
-                            setPackagingUnits(prev => prev.map((item, i) => i === idx ? { ...item, multiplier_to_base: val } : item));
-                          }}
+                          onChange={(e) => handleUpdateUnitMultiplier(idx, parseFloat(e.target.value) || 1)}
                           className="w-full px-2.5 h-9 rounded-lg border border-input bg-background font-bold text-foreground disabled:opacity-50"
                         />
                       </div>
 
-                      <div className="w-full sm:w-28 space-y-1">
-                        <label className="text-[10px] font-bold text-muted-foreground uppercase">Sell Price</label>
+                      <div className="w-full sm:w-24 space-y-1">
+                        <label className="text-[10px] font-bold text-muted-foreground uppercase flex items-center justify-between gap-1">
+                          <span>Cost Price</span>
+                          {!isLargest && (
+                            <span className={`text-[9px] font-bold ${isManualCost ? 'text-amber-600' : 'text-emerald-600'}`}>
+                              {isManualCost ? 'Manual' : 'Auto'}
+                            </span>
+                          )}
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={u.cost_price}
+                          onChange={(e) => handleUpdateUnitCost(idx, parseFloat(e.target.value) || 0)}
+                          className="w-full px-2.5 h-9 rounded-lg border border-input bg-background font-bold text-foreground"
+                        />
+                      </div>
+
+                      <div className="w-full sm:w-24 space-y-1">
+                        <label className="text-[10px] font-bold text-muted-foreground uppercase flex items-center justify-between gap-1">
+                          <span>Sell Price</span>
+                          {!isLargest && (
+                            <span className={`text-[9px] font-bold ${isManualPrice ? 'text-amber-600' : 'text-emerald-600'}`}>
+                              {isManualPrice ? 'Manual' : 'Auto'}
+                            </span>
+                          )}
+                        </label>
                         <input
                           type="number"
                           step="0.01"
                           min="0"
                           value={u.price}
-                          onChange={(e) => {
-                            const val = parseFloat(e.target.value) || 0;
-                            setPackagingUnits(prev => prev.map((item, i) => i === idx ? { ...item, price: val } : item));
-                          }}
+                          onChange={(e) => handleUpdateUnitSellPrice(idx, parseFloat(e.target.value) || 0)}
                           className="w-full px-2.5 h-9 rounded-lg border border-input bg-background font-bold text-foreground"
                         />
                       </div>
@@ -954,7 +1258,8 @@ export default function MedicinesPage() {
                         )}
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 

@@ -1,8 +1,10 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
+import { usePage } from '@inertiajs/react';
 import { useApp } from '@/context/AppContext';
 import { api as apiClient } from '@/api';
 import { extractPharmacyInvoiceNumber } from '@/lib/accounting';
 import PageHeader from '@/components/PageHeader';
+import { UnifiedReceiptModal } from '@/components/UnifiedReceipt';
 import {
   TrendingUp,
   TrendingDown,
@@ -33,28 +35,70 @@ interface PaymentAccount {
 
 export default function SalesReportPage() {
   const { sales, saleItems, pharmacySales, pharmacySaleItems, pharmacyBatches, pharmacyUnits, items: storeItems, customerDebts, customers, expenses, payments, currentStore, formatCurrency, user } = useApp();
+  const { props: pageProps } = usePage<any>();
+  const activeStoreId = currentStore?.id || pageProps?.activeStore?.id || '';
   const [tab, setTab] = useState<'today' | 'month' | 'all'>('today');
   const [selectedAccountId, setSelectedAccountId] = useState<string | 'all'>('all');
   const [paymentAccounts, setPaymentAccounts] = useState<PaymentAccount[]>([]);
   const [selectedReceipt, setSelectedReceipt] = useState<any | null>(null);
   const [visibleCount, setVisibleCount] = useState<number>(50);
+  const [fetchedSales, setFetchedSales] = useState<any[]>([]);
+  const [fetchedSaleItems, setFetchedSaleItems] = useState<any[]>([]);
+  const [fetchedPharmSales, setFetchedPharmSales] = useState<any[]>([]);
+  const [fetchedPharmSaleItems, setFetchedPharmSaleItems] = useState<any[]>([]);
+  const [fetchedPayments, setFetchedPayments] = useState<any[]>([]);
 
   useEffect(() => {
     setVisibleCount(50);
-  }, [tab, selectedAccountId, currentStore?.id]);
+  }, [tab, selectedAccountId, activeStoreId]);
 
   useEffect(() => {
-    if (!currentStore) return;
-    apiClient
-      .from('payment_accounts')
-      .select('id, account_name, account_type, is_active')
-      .eq('store_id', currentStore.id)
-      .eq('is_active', true)
-      .order('created_at', { ascending: true })
-      .then(({ data }) => {
-        if (data) setPaymentAccounts(data);
-      });
-  }, [currentStore?.id]);
+    if (!activeStoreId) return;
+    let cancelled = false;
+
+    Promise.all([
+      apiClient
+        .from('payment_accounts')
+        .select('id, account_name, account_type, is_active')
+        .eq('store_id', activeStoreId)
+        .eq('is_active', true)
+        .order('created_at', { ascending: true }),
+      apiClient
+        .from('sales')
+        .select('*')
+        .eq('store_id', activeStoreId)
+        .order('created_at', { ascending: false }),
+      apiClient
+        .from('pharmacy_sales')
+        .select('*')
+        .eq('store_id', activeStoreId)
+        .order('created_at', { ascending: false }),
+      apiClient
+        .from('payments')
+        .select('*')
+        .eq('store_id', activeStoreId)
+        .order('created_at', { ascending: false }),
+    ]).then(async ([accRes, salesRes, pharmSalesRes, payRes]) => {
+      if (cancelled) return;
+      if (accRes.data) setPaymentAccounts(accRes.data);
+      const sList = Array.isArray(salesRes.data) ? salesRes.data : [];
+      const psList = Array.isArray(pharmSalesRes.data) ? pharmSalesRes.data : [];
+      setFetchedSales(sList);
+      setFetchedPharmSales(psList);
+      if (Array.isArray(payRes.data)) setFetchedPayments(payRes.data);
+
+      if (sList.length > 0) {
+        const { data: siData } = await apiClient.from('sale_items').select('*');
+        if (!cancelled && Array.isArray(siData)) setFetchedSaleItems(siData);
+      }
+      if (psList.length > 0) {
+        const { data: psiData } = await apiClient.from('pharmacy_sale_items').select('*');
+        if (!cancelled && Array.isArray(psiData)) setFetchedPharmSaleItems(psiData);
+      }
+    }).catch(() => {});
+
+    return () => { cancelled = true; };
+  }, [activeStoreId]);
 
   const now = new Date();
   const today = now.toDateString();
@@ -141,9 +185,44 @@ export default function SalesReportPage() {
     return { salePaymentBySaleId, pharmPaymentByRef, debtCollectionsBySaleId, returnRefundsBySaleId, pharmDebtByInvoice };
   }, [payments, customerDebts]);
 
+  const mergedRetailSales = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const s of fetchedSales) map.set(s.id, s);
+    for (const s of sales) if (!map.has(s.id)) map.set(s.id, s);
+    return Array.from(map.values());
+  }, [fetchedSales, sales]);
+
+  const mergedPharmSales = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const ps of fetchedPharmSales) map.set(ps.id, ps);
+    for (const ps of pharmacySales || []) if (!map.has(ps.id)) map.set(ps.id, ps);
+    return Array.from(map.values());
+  }, [fetchedPharmSales, pharmacySales]);
+
+  const mergedSaleItems = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const si of fetchedSaleItems) map.set(si.id, si);
+    for (const si of saleItems) if (!map.has(si.id)) map.set(si.id, si);
+    return Array.from(map.values());
+  }, [fetchedSaleItems, saleItems]);
+
+  const mergedPharmSaleItems = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const psi of fetchedPharmSaleItems) map.set(psi.id, psi);
+    for (const psi of pharmacySaleItems || []) if (!map.has(psi.id)) map.set(psi.id, psi);
+    return Array.from(map.values());
+  }, [fetchedPharmSaleItems, pharmacySaleItems]);
+
+  const mergedPayments = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const p of fetchedPayments) map.set(p.id, p);
+    for (const p of payments) if (!map.has(p.id)) map.set(p.id, p);
+    return Array.from(map.values());
+  }, [fetchedPayments, payments]);
+
   // Unified Sales stream: Retail/Grocery POS sales + Pharmacy Dispensary sales
   const unifiedSales = useMemo(() => {
-    const pharmMapped = (pharmacySales || []).map((ps: any) => {
+    const pharmMapped = mergedPharmSales.map((ps: any) => {
       const matchedPayment = ps.invoice_number ? paymentsLookup.pharmPaymentByRef.get(String(ps.invoice_number)) : undefined;
       const resolvedAccId = ps.payment_account_id || matchedPayment?.payment_account_id || null;
       const net = Number(ps.net_amount ?? ps.total_amount ?? 0);
@@ -171,19 +250,19 @@ export default function SalesReportPage() {
       };
     });
 
-    return [...sales, ...pharmMapped].sort(
+    return [...mergedRetailSales, ...pharmMapped].sort(
       (a: any, b: any) => new Date(b.sold_at || b.created_at).getTime() - new Date(a.sold_at || a.created_at).getTime()
     );
-  }, [sales, pharmacySales, paymentsLookup]);
+  }, [mergedRetailSales, mergedPharmSales, paymentsLookup]);
 
   const saleItemsBySaleId = useMemo(() => {
     const map = new Map<string, any[]>();
-    for (const si of saleItems) {
+    for (const si of mergedSaleItems) {
       const list = map.get(si.sale_id);
       if (list) list.push(si);
       else map.set(si.sale_id, [si]);
     }
-    for (const psi of pharmacySaleItems || []) {
+    for (const psi of mergedPharmSaleItems) {
       const batch = psi.batch_id ? pharmacyBatchesById.get(psi.batch_id) : undefined;
       const unit = pharmacyUnitsByKey.get(`${psi.medicine_id}:${String(psi.unit_name || '').toLowerCase()}`);
       const fallbackBaseCost = pharmacyBaseCostByMedId.get(psi.medicine_id) || 0;
@@ -199,7 +278,10 @@ export default function SalesReportPage() {
         id: psi.id,
         sale_id: psi.pharmacy_sale_id,
         item_id: psi.medicine_id,
-        item_name: `${psi.medicine_name}${psi.unit_name ? ` (${psi.unit_name})` : ''}${psi.batch_number && psi.batch_number !== 'N/A' ? ` • Batch ${psi.batch_number}` : ''}`,
+        item_name: psi.medicine_name || 'Medicine',
+        unit_name: psi.unit_name || null,
+        batch_number: psi.batch_number || null,
+        expiry_date: psi.expiry_date || null,
         quantity: Number(psi.quantity || 1),
         cost_price: unitCost,
         sell_price: Number(psi.unit_price || 0),
@@ -210,7 +292,7 @@ export default function SalesReportPage() {
       else map.set(psi.pharmacy_sale_id, [mappedItem]);
     }
     return map;
-  }, [saleItems, pharmacySaleItems, pharmacyBatchesById, pharmacyUnitsByKey, pharmacyBaseCostByMedId]);
+  }, [mergedSaleItems, mergedPharmSaleItems, pharmacyBatchesById, pharmacyUnitsByKey, pharmacyBaseCostByMedId]);
 
   const debtBySaleId = useMemo(() => {
     const map = new Map<string, typeof customerDebts[0]>();
@@ -223,15 +305,17 @@ export default function SalesReportPage() {
   // 1. Filter Sales strictly for the current store, completed (non-voided), and matching the date range
   const filteredSales = useMemo(() => {
     return unifiedSales.filter((s: any) => {
-      if (s.store_id !== currentStore?.id || s.status === 'voided') return false;
+      if (s.store_id !== activeStoreId || s.status === 'voided') return false;
       if (selectedAccountId !== 'all' && s.payment_account_id !== selectedAccountId) return false;
+      if (tab === 'all') return true;
       const dateStr = s.sold_at || s.created_at;
+      if (!dateStr) return false;
       const d = new Date(dateStr);
       if (tab === 'today') return d.toDateString() === today;
       if (tab === 'month') return d.getMonth() === currentMonth && d.getFullYear() === currentYear;
-      return true; // 'all'
+      return true;
     });
-  }, [unifiedSales, currentStore?.id, selectedAccountId, tab, today, currentMonth, currentYear]);
+  }, [unifiedSales, activeStoreId, selectedAccountId, tab, today, currentMonth, currentYear]);
 
   // Filter Operating Expenses for the same period
   const filteredExpenses = useMemo(() => {
@@ -429,20 +513,52 @@ export default function SalesReportPage() {
     }
   };
 
-  const handleOpenReceipt = (sale: any) => {
+  const handleOpenReceipt = async (sale: any) => {
     const items = saleItemsBySaleId.get(sale.id) || [];
     const customer = (sale.customer_id && customersById.get(sale.customer_id))
       || (sale.patient_name ? { name: sale.patient_name, phone: '' } : undefined);
     const debt = debtBySaleId.get(sale.id);
     const acc = paymentAccounts.find(pa => pa.id === sale.payment_account_id);
+    const initialMethod = acc ? acc.account_name : (sale.sale_type === 'cash' ? 'Cash' : (sale.sale_type || 'Cash'));
 
     setSelectedReceipt({
       sale,
       items,
       customer,
       debt,
-      paymentMethod: acc ? acc.account_name : (sale.sale_type === 'cash' ? 'Cash' : (sale.sale_type || 'Cash')),
+      paymentMethod: initialMethod,
+      isLoadingItems: items.length === 0,
     });
+
+    try {
+      const res = await fetch(`/api/rest/v1/receipt-details/${encodeURIComponent(sale.id)}`, {
+        headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'same-origin',
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.success && json?.sale) {
+          setSelectedReceipt((prev: any) => {
+            if (!prev || prev.sale?.id !== sale.id) return prev;
+            return {
+              ...prev,
+              sale: { ...prev.sale, ...json.sale },
+              items: Array.isArray(json.items) && json.items.length > 0 ? json.items : prev.items,
+              customer: json.customer || prev.customer,
+              paymentMethod: json.paymentMethod || prev.paymentMethod,
+              paymentSplits: json.paymentSplits || prev.paymentSplits,
+              cashierName: json.cashierName || prev.cashierName,
+              isLoadingItems: false,
+            };
+          });
+          return;
+        }
+      }
+    } catch {
+      // keep local fallback
+    }
+
+    setSelectedReceipt((prev: any) => (prev && prev.sale?.id === sale.id ? { ...prev, isLoadingItems: false } : prev));
   };
 
   const MetricCard = ({ icon: Icon, label, value, color = 'text-primary', bgColor = 'bg-primary/10', subtitle, badge }: any) => (
@@ -826,129 +942,22 @@ export default function SalesReportPage() {
         )}
       </div>
 
-      {/* POS Receipt Modal */}
+      {/* Unified POS / Pharmacy Receipt Modal */}
       {selectedReceipt && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="bg-card rounded-3xl border border-border max-w-md w-full shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
-            {/* Header */}
-            <div className="px-5 py-4 border-b border-border flex items-center justify-between bg-muted/20">
-              <div className="flex items-center gap-2">
-                <Receipt size={18} className="text-primary" />
-                <h3 className="font-bold text-foreground text-sm">POS Sale Receipt #{selectedReceipt.sale.receipt_no}</h3>
-              </div>
-              <button
-                onClick={() => setSelectedReceipt(null)}
-                className="w-8 h-8 rounded-full hover:bg-muted flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            {/* Receipt Body */}
-            <div className="overflow-y-auto p-6 space-y-4">
-              <div className="text-center pb-4 border-b border-dashed border-border/70">
-                <h4 className="text-base font-black text-foreground">{currentStore?.store_name}</h4>
-                {currentStore?.location && <p className="text-xs text-muted-foreground">{currentStore.location}</p>}
-                {currentStore?.phone && <p className="text-xs text-muted-foreground">Tel: {currentStore.phone}</p>}
-                <div className="mt-2 text-xs font-mono text-muted-foreground">
-                  Date: {new Date(selectedReceipt.sale.sold_at || selectedReceipt.sale.created_at).toLocaleString()}
-                </div>
-                {selectedReceipt.customer && (
-                  <div className="mt-2 text-xs font-bold text-foreground bg-muted/40 py-1 px-3 rounded-lg inline-block">
-                    Customer: {selectedReceipt.customer.name} {selectedReceipt.customer.phone ? `(${selectedReceipt.customer.phone})` : ''}
-                  </div>
-                )}
-              </div>
-
-              {/* Line Items */}
-              <div className="space-y-2 pb-4 border-b border-dashed border-border/70">
-                <div className="flex justify-between text-[11px] font-bold text-muted-foreground uppercase tracking-wider">
-                  <span>Item</span>
-                  <span>Total</span>
-                </div>
-                {selectedReceipt.items.length === 0 ? (
-                  <p className="text-xs text-muted-foreground italic text-center py-2">No line items recorded.</p>
-                ) : (
-                  selectedReceipt.items.map((item: any) => (
-                    <div key={item.id} className="flex justify-between items-start text-xs">
-                      <div className="flex-1 pr-2">
-                        <p className="font-bold text-foreground">{item.item_name}</p>
-                        <p className="text-[10px] text-muted-foreground font-medium">{item.quantity} × {formatCurrency(item.sell_price)}</p>
-                      </div>
-                      <span className="font-bold text-foreground">{formatCurrency(item.line_total)}</span>
-                    </div>
-                  ))
-                )}
-              </div>
-
-              {/* Subtotal, Tax, Total */}
-              <div className="space-y-1.5 pb-4 border-b border-dashed border-border/70 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground font-medium">Subtotal</span>
-                  <span className="font-bold text-foreground">{formatCurrency(selectedReceipt.sale.subtotal)}</span>
-                </div>
-                {Number(selectedReceipt.sale.tax) > 0 && (
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground font-medium">Tax {selectedReceipt.sale.tax_rate ? `(${selectedReceipt.sale.tax_rate}%)` : ''}</span>
-                    <span className="font-bold text-foreground">{formatCurrency(selectedReceipt.sale.tax)}</span>
-                  </div>
-                )}
-                {Number(selectedReceipt.sale.discount) > 0 && (
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground font-medium">Discount</span>
-                    <span className="font-bold text-destructive">-{formatCurrency(selectedReceipt.sale.discount)}</span>
-                  </div>
-                )}
-                <div className="flex justify-between text-base font-black pt-1.5 border-t border-border/50 text-foreground">
-                  <span>Grand Total</span>
-                  <span>{formatCurrency(selectedReceipt.sale.total)}</span>
-                </div>
-              </div>
-
-              {/* Payment Split */}
-              <div className="p-3 bg-muted/30 rounded-xl space-y-1.5 text-xs border border-border/50">
-                <div className="flex items-center justify-between mb-1">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Payment Details</p>
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-muted text-muted-foreground uppercase">{selectedReceipt.paymentMethod}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground font-medium">Paid at POS:</span>
-                  <span className="font-bold text-primary">{formatCurrency(getSaleCheckoutCash(selectedReceipt.sale))}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground font-medium">Total Paid to Date:</span>
-                  <span className="font-bold text-success">{formatCurrency(selectedReceipt.sale.paid_amount)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground font-medium">Balance Due:</span>
-                  <span className={`font-black ${Number(selectedReceipt.sale.outstanding_amount || 0) === 0 ? 'text-success' : 'text-destructive'}`}>
-                    {formatCurrency(selectedReceipt.sale.outstanding_amount)}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Footer */}
-            <div className="p-4 border-t border-border bg-muted/20 flex gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  window.print();
-                }}
-                className="flex-1 py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm"
-              >
-                <Printer size={14} /> Print Receipt
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedReceipt(null)}
-                className="px-4 py-2.5 rounded-xl border border-border bg-card text-foreground text-xs font-bold hover:bg-muted transition-colors"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
+        <UnifiedReceiptModal
+          open={Boolean(selectedReceipt)}
+          onClose={() => setSelectedReceipt(null)}
+          sale={selectedReceipt.sale}
+          items={selectedReceipt.items || []}
+          customer={selectedReceipt.customer || null}
+          store={currentStore}
+          cashierName={selectedReceipt.cashierName || user?.full_name || ''}
+          formatCurrency={formatCurrency}
+          paymentMethod={selectedReceipt.paymentMethod}
+          paymentSplits={selectedReceipt.paymentSplits}
+          paidAtPos={getSaleCheckoutCash(selectedReceipt.sale)}
+          isLoadingItems={Boolean(selectedReceipt.isLoadingItems)}
+        />
       )}
     </div>
   );

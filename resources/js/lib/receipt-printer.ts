@@ -1,4 +1,5 @@
-import type { Sale, SaleItem, Customer, Store } from '@/types';
+import type { Sale, SaleItem, Customer, Store, PaymentSplit } from '@/types';
+import { generateReceiptPdfBytes } from '@/lib/receipt-pdf';
 
 interface ReceiptData {
   sale: Sale;
@@ -8,6 +9,7 @@ interface ReceiptData {
   cashierName: string;
   formatCurrency: (amount: number) => string;
   paymentMethod?: string;
+  paymentSplits?: PaymentSplit[];
   footerText?: string;
 }
 
@@ -150,6 +152,11 @@ export function generateThermalReceiptHTML(data: ReceiptData, width: '58mm' | '8
       <td>Paid</td>
       <td style="text-align:right">${formatCurrency(sale.paid_amount)}</td>
     </tr>
+    ${(data.paymentSplits && data.paymentSplits.length > 1) ? data.paymentSplits.map(sp => `
+    <tr>
+      <td class="small" style="padding-left:8px">&bull; ${escapeHtml(sp.account_name || sp.method)}</td>
+      <td class="small" style="text-align:right">${formatCurrency(Number(sp.amount))}</td>
+    </tr>`).join('') : ''}
     ${sale.outstanding_amount > 0 ? `
     <tr>
       <td>Credit Balance</td>
@@ -292,6 +299,11 @@ export function generateA4InvoiceHTML(data: ReceiptData): string {
         <td style="padding:4px 0;color:#666">Amount Paid</td>
         <td style="padding:4px 0;text-align:right">${formatCurrency(sale.paid_amount)}</td>
       </tr>
+      ${(data.paymentSplits && data.paymentSplits.length > 1) ? data.paymentSplits.map(sp => `
+      <tr>
+        <td style="padding:2px 0 2px 12px;color:#666;font-size:12px">&bull; ${escapeHtml(sp.account_name || sp.method)}</td>
+        <td style="padding:2px 0;text-align:right;color:#555;font-size:12px">${formatCurrency(Number(sp.amount))}</td>
+      </tr>`).join('') : ''}
       ${sale.outstanding_amount > 0 ? `
       <tr>
         <td style="padding:4px 0;color:#c00;font-weight:600">Credit Balance</td>
@@ -359,6 +371,9 @@ export function generateReceiptText(data: ReceiptData): string {
     sale.tax > 0 ? `Tax ${sale.tax_rate ? `(${sale.tax_rate}%)` : ''}: ${formatCurrency(sale.tax)}` : '',
     `💰 TOTAL: ${formatCurrency(sale.total)}`,
     `✅ Paid: ${formatCurrency(sale.paid_amount)}`,
+    ...(data.paymentSplits && data.paymentSplits.length > 1
+      ? data.paymentSplits.map(sp => `   • ${sp.account_name || sp.method}: ${formatCurrency(Number(sp.amount))}`)
+      : []),
     sale.outstanding_amount > 0 ? `⚠️ Credit Balance: ${formatCurrency(sale.outstanding_amount)}` : '',
     sale.paid_amount > sale.total && sale.outstanding_amount <= 0 ? `💵 Change: ${formatCurrency(sale.paid_amount - sale.total)}` : '',
     `Payment: ${sale.sale_type.toUpperCase()}`,
@@ -369,16 +384,40 @@ export function generateReceiptText(data: ReceiptData): string {
   ].filter(Boolean).join('\n');
 }
 
-/** Share receipt via Web Share API or clipboard */
-export async function shareReceipt(data: ReceiptData) {
-  const text = generateReceiptText(data);
-  if (navigator.share) {
+/** Share receipt as a real A4 PDF via Web Share API, falling back to PDF download */
+export async function shareReceipt(data: ReceiptData): Promise<'shared' | 'downloaded'> {
+  const bytes = generateReceiptPdfBytes(data);
+  const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+  const safeNo = (data.sale.receipt_no || 'Receipt').replace(/[^a-zA-Z0-9_-]/g, '-');
+  const fileName = `Receipt-${safeNo}.pdf`;
+  const pdfFile = new File([blob], fileName, { type: 'application/pdf' });
+
+  const nav = navigator as Navigator & {
+    canShare?: (shareData: ShareData) => boolean;
+  };
+
+  if (typeof nav.share === 'function' && typeof nav.canShare === 'function' && nav.canShare({ files: [pdfFile] })) {
     try {
-      await navigator.share({ title: `Receipt #${data.sale.receipt_no}`, text });
-    } catch {}
-  } else {
-    await navigator.clipboard.writeText(text);
-    return 'copied';
+      await nav.share({
+        files: [pdfFile],
+        title: `Receipt #${data.sale.receipt_no}`,
+        text: `Receipt #${data.sale.receipt_no} from ${data.store?.store_name || 'Store'}`,
+      });
+      return 'shared';
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return 'shared';
+      }
+    }
   }
-  return 'shared';
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return 'downloaded';
 }

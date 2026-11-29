@@ -7,6 +7,7 @@ import { formatMultiUnitStock, type PharmacyMedicine, type PharmacyUnit } from '
 import { Plus, X, Package, Search, PlusCircle, Trash2, CheckCircle2, Clock, FileText, ScanBarcode, RotateCcw, AlertTriangle, Calendar } from 'lucide-react';
 import { SearchableSelect } from '@/components/ui/searchable-select';
 import { ItemNameTypeaheadInput } from '@/components/ItemNameTypeaheadInput';
+import { isValidPhone, normalizePhone, sanitizePhoneInput } from '@/lib/validation';
 import { toast } from 'sonner';
 
 const BarcodeScanner = lazy(() => import('@/components/BarcodeScanner'));
@@ -91,6 +92,77 @@ export default function PurchasesPage() {
   const [newlyAddedDentalItems, setNewlyAddedDentalItems] = useState<any[]>([]);
   const [newlyAddedMedicines, setNewlyAddedMedicines] = useState<PharmacyMedicine[]>([]);
   const [newlyAddedMedUnits, setNewlyAddedMedUnits] = useState<PharmacyUnit[]>([]);
+  const [newlyAddedSuppliers, setNewlyAddedSuppliers] = useState<any[]>([]);
+
+  // Quick Add Supplier State
+  const [showQuickAddSupplier, setShowQuickAddSupplier] = useState(false);
+  const [quickSupplierName, setQuickSupplierName] = useState('');
+  const [quickSupplierPhone, setQuickSupplierPhone] = useState('');
+  const [quickSupplierAddress, setQuickSupplierAddress] = useState('');
+  const [isSubmittingSupplier, setIsSubmittingSupplier] = useState(false);
+
+  const storeSuppliers = useMemo(() => {
+    const merged = new Map<string, any>();
+    for (const s of suppliers || []) {
+      if (!currentStore?.id || s.store_id === currentStore.id) {
+        merged.set(s.id, s);
+      }
+    }
+    for (const s of newlyAddedSuppliers) {
+      if (!currentStore?.id || s.store_id === currentStore.id) {
+        merged.set(s.id, s);
+      }
+    }
+    return Array.from(merged.values()).sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  }, [suppliers, newlyAddedSuppliers, currentStore?.id]);
+
+  const handleQuickAddSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentStore?.id || isSubmittingSupplier) return;
+    const trimmedName = quickSupplierName.trim();
+    const trimmedPhone = quickSupplierPhone.trim();
+    if (!trimmedName) {
+      toast.error('Supplier name is required.');
+      return;
+    }
+    if (trimmedPhone && !isValidPhone(trimmedPhone)) {
+      toast.error('Phone number must contain only digits (7–15 digits, optional leading +).');
+      return;
+    }
+
+    setIsSubmittingSupplier(true);
+    try {
+      const code = `SUP-${Math.floor(1000 + Math.random() * 9000)}`;
+      const { data: created, error } = await apiClient
+        .from('suppliers')
+        .insert({
+          store_id: currentStore.id,
+          supplier_code: code,
+          name: trimmedName,
+          phone: trimmedPhone ? normalizePhone(trimmedPhone) : '',
+          address: quickSupplierAddress.trim(),
+        } as any)
+        .select()
+        .single();
+
+      if (error || !created?.id) {
+        throw new Error(error?.message || 'Failed to create supplier.');
+      }
+
+      setNewlyAddedSuppliers(prev => [created, ...prev]);
+      setSupplierId(created.id);
+      setQuickSupplierName('');
+      setQuickSupplierPhone('');
+      setQuickSupplierAddress('');
+      setShowQuickAddSupplier(false);
+      toast.success(`Supplier "${trimmedName}" added and selected!`);
+      refreshData().catch(() => {});
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to add supplier.');
+    } finally {
+      setIsSubmittingSupplier(false);
+    }
+  };
 
   // Category & Catalog computation
   const storeItems = useMemo(() => items.filter(i => i.store_id === currentStore?.id && i.type === 'product' && i.is_active), [items, currentStore]);
@@ -516,12 +588,21 @@ export default function PurchasesPage() {
     }
 
     if (isPharmacyMode && status === 'completed') {
-      const missingBatch = purchaseItems.some(i => !i.batch_number?.trim() || !i.expiry_date);
-      if (missingBatch) {
-        toast.error('Please enter both Batch Number and Expiry Date for every medicine row.');
+      const missingExpiry = purchaseItems.some(i => !i.expiry_date);
+      if (missingExpiry) {
+        toast.error('Please enter an Expiry Date for every medicine row.');
         return;
       }
     }
+
+    const preparedItems = isPharmacyMode
+      ? purchaseItems.map(i => ({
+          ...i,
+          batch_number: i.batch_number?.trim()
+            ? i.batch_number.trim()
+            : `PUR-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
+        }))
+      : purchaseItems;
 
     setIsSubmitting(true);
     try {
@@ -532,7 +613,7 @@ export default function PurchasesPage() {
         date,
         paid_amount: Number(paidAmount) || 0,
         status,
-        items: purchaseItems,
+        items: preparedItems,
         update_cost_price: updateCostPrice,
         notes
       });
@@ -1292,11 +1373,20 @@ export default function PurchasesPage() {
               {/* Header Information */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2">Supplier <span className="text-destructive">*</span></label>
+                  <div className="flex items-center justify-between mb-2">
+                    <label className="block text-xs font-bold text-muted-foreground uppercase tracking-wider">Supplier <span className="text-destructive">*</span></label>
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickAddSupplier(true)}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-primary hover:underline"
+                    >
+                      <Plus size={12} /> + Quick Add Supplier
+                    </button>
+                  </div>
                   <SearchableSelect
                     value={supplierId}
                     onChange={setSupplierId}
-                    options={suppliers.map(s => ({ value: s.id, label: s.name }))}
+                    options={storeSuppliers.map(s => ({ value: s.id, label: s.name, subLabel: s.phone || undefined }))}
                     placeholder="Select Supplier"
                     searchPlaceholder="Search supplier name..."
                     required
@@ -1459,16 +1549,15 @@ export default function PurchasesPage() {
 
                             <div className="min-w-0">
                               <label className="block text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-1 truncate">
-                                Batch Number {status === 'completed' && <span className="text-destructive">*</span>}
+                                Batch Number (Auto if blank)
                               </label>
                               <div className="flex gap-1">
                                 <input
                                   type="text"
-                                  placeholder="e.g. LOT-2601"
+                                  placeholder="Auto if blank"
                                   value={item.batch_number || ''}
                                   onChange={e => handleItemChange(index, 'batch_number', e.target.value)}
                                   className="w-full min-w-0 px-2.5 py-2 h-10 rounded-lg border border-input bg-background font-mono text-xs font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20"
-                                  required={status === 'completed'}
                                 />
                                 <button
                                   type="button"
@@ -2135,6 +2224,87 @@ export default function PurchasesPage() {
           }}
           onSuccess={handleQuickAddMedicineSuccess}
         />
+      )}
+
+      {/* Quick Add Supplier Modal */}
+      {showQuickAddSupplier && (
+        <div className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200" onClick={() => setShowQuickAddSupplier(false)}>
+          <div className="w-full max-w-md bg-card rounded-2xl border border-border shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between px-6 py-4 border-b border-border bg-muted/20">
+              <h3 className="text-base font-bold text-foreground flex items-center gap-2">
+                <PlusCircle size={18} className="text-primary" />
+                <span>Quick Add Supplier</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowQuickAddSupplier(false)}
+                className="w-8 h-8 rounded-full bg-background border border-border flex items-center justify-center text-muted-foreground hover:text-foreground"
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <form onSubmit={handleQuickAddSupplier} className="p-6 space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
+                  Supplier Name <span className="text-destructive">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={quickSupplierName}
+                  onChange={e => setQuickSupplierName(e.target.value)}
+                  placeholder="e.g. Horn Pharma Distributors"
+                  className="w-full px-3.5 h-11 rounded-xl border border-input bg-background text-sm font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                  autoFocus
+                  required
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
+                  Phone (Optional)
+                </label>
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  value={quickSupplierPhone}
+                  onChange={e => setQuickSupplierPhone(sanitizePhoneInput(e.target.value))}
+                  placeholder="e.g. +252612345678"
+                  className="w-full px-3.5 h-11 rounded-xl border border-input bg-background text-sm font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
+                  Address (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={quickSupplierAddress}
+                  onChange={e => setQuickSupplierAddress(e.target.value)}
+                  placeholder="e.g. Bakara Market, Mogadishu"
+                  className="w-full px-3.5 h-11 rounded-xl border border-input bg-background text-sm font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                />
+              </div>
+
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowQuickAddSupplier(false)}
+                  className="px-4 py-2.5 rounded-xl bg-muted text-foreground text-sm font-bold hover:bg-accent transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingSupplier}
+                  className="px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-bold hover:opacity-90 transition-opacity disabled:opacity-50"
+                >
+                  {isSubmittingSupplier ? 'Saving...' : 'Save & Select Supplier'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       {showScanner && (

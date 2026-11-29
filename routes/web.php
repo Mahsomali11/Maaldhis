@@ -154,6 +154,11 @@ Route::middleware(['auth', 'block_admin', 'role:owner,admin,accountant,cashier,i
     Route::get('/pharmacy/patients', fn() => Inertia::render('pharmacy/PharmacyPatientsPage'));
     Route::get('/pharmacy/doctors', fn() => Inertia::render('pharmacy/PharmacyDoctorsPage'));
     Route::get('/pharmacy/sales-report', fn() => Inertia::render('SalesReportPage'));
+    Route::get('/pharmacy/stock-reconciliation', fn() => Inertia::render('pharmacy/StockReconciliationPage'));
+    Route::get('/pharmacy/controlled-log', fn() => Inertia::render('pharmacy/ControlledLogPage'));
+    Route::get('/pharmacy/batch-transfers', fn() => Inertia::render('pharmacy/BatchTransferPage'));
+    Route::get('/pharmacy/write-offs', fn() => Inertia::render('pharmacy/WriteOffLogPage'));
+    Route::get('/pharmacy/shift-close', fn() => Inertia::render('pharmacy/ShiftClosePage'));
     Route::get('/profile', fn() => Inertia::render('ProfilePage'));
     Route::get('/help', fn() => Inertia::render('HelpPage'));
     Route::get('/learning-center', fn() => Inertia::render('LearningCenterPage'));

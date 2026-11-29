@@ -5,7 +5,7 @@ import { api as apiClient, isAuthGuestPath } from '@/api';
 import { normalizeEmail } from '@/lib/validation';
 import { extractPharmacyInvoiceNumber } from '@/lib/accounting';
 import type { User as SupabaseUser, Session } from '@/api';
-import type { Store, Item, DentalItem, Customer, Supplier, Expense, Sale, SaleItem, CustomerDebt, CashSession, CashMovement, Payment, Return, StockTransfer, CartItem, StaffAccount, Category, Purchase, PurchaseItem } from '@/types';
+import type { Store, Item, DentalItem, Customer, Supplier, Expense, Sale, SaleItem, CustomerDebt, CashSession, CashMovement, Payment, PaymentSplit, Return, StockTransfer, CartItem, StaffAccount, Category, Purchase, PurchaseItem } from '@/types';
 import type { PharmacyMedicine, PharmacyUnit, PharmacyBatch, PharmacySale, PharmacySaleItem } from '@/lib/pharmacy';
 import { getDeviceId } from '@/lib/device';
 import { proactivelyCacheStore } from '@/lib/offline/syncManager';
@@ -132,7 +132,7 @@ interface AppContextType extends Omit<AppState, 'session'> {
   updateCartUnit: (itemId: string, unitType: 'retail' | 'wholesale') => void;
   updateCartPrice: (itemId: string, newPrice: number) => void;
   clearCart: () => void;
-  completeSale: (saleType: 'cash' | 'credit' | 'mixed', customerId: string | null, paidAmount: number, paymentAccountId: string | null, paymentMethod?: string) => Promise<Sale | null>;
+  completeSale: (saleType: 'cash' | 'credit' | 'mixed', customerId: string | null, paidAmount: number, paymentAccountId: string | null, paymentMethod?: string, paymentSplits?: PaymentSplit[]) => Promise<Sale | null>;
   recordPayment: (payment: Omit<Payment, 'id' | 'created_at'>, specificDebtId?: string) => Promise<void>;
   recordReturn: (saleId: string, items: { item_id: string; sale_item_id: string; quantity: number; amount: number }[], refundMethod: string, paymentAccountId?: string) => Promise<void>;
   addStore: (store: Omit<Store, 'id' | 'created_at'>) => Promise<Store | null>;
@@ -1212,7 +1212,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }));
   }, []);
 
-  const completeSale = useCallback(async (saleType: 'cash' | 'credit' | 'mixed', customerId: string | null, paidAmount: number, paymentAccountId: string | null, paymentMethod?: string) => {
+  const completeSale = useCallback(async (saleType: 'cash' | 'credit' | 'mixed', customerId: string | null, paidAmount: number, paymentAccountId: string | null, paymentMethod?: string, paymentSplits?: PaymentSplit[]) => {
     if (isCompletingSaleRef.current) {
       console.warn("Sale completion already in progress, blocking duplicate execution");
       return null;
@@ -1274,6 +1274,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         outstanding_amount: outstanding,
         status: 'completed',
         payment_account_id: paymentAccountId || null,
+        payment_splits: paymentSplits && paymentSplits.length > 0 ? paymentSplits : null,
       } as any).select().single();
 
       if (saleError || !saleData) {
@@ -1316,8 +1317,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
           })
       );
 
-      let paymentRecord: Payment | null = null;
-      if (paidAmount > 0) {
+      const insertedPayments: Payment[] = [];
+      if (paymentSplits && paymentSplits.length > 0) {
+        const splitResults = await Promise.all(
+          paymentSplits
+            .filter(sp => Number(sp.amount) > 0)
+            .map(async (sp) => {
+              const paymentPayload = {
+                store_id: storeId,
+                sale_id: sale.id,
+                customer_id: customerId || null,
+                payment_type: 'sale',
+                direction: 'in',
+                method: sp.method || 'cash',
+                payment_account_id: sp.payment_account_id || null,
+                amount: Number(sp.amount),
+                reference: receiptNo,
+                created_by: userId,
+              };
+              const { data: pData, error: pError } = await apiClient.from('payments').insert(paymentPayload as any).select().single();
+              if (pError) console.error("Split payment record error:", pError);
+              return (pData || paymentPayload) as unknown as Payment;
+            })
+        );
+        insertedPayments.push(...splitResults);
+      } else if (paidAmount > 0) {
         const paymentPayload = {
           store_id: storeId,
           sale_id: sale.id,
@@ -1332,7 +1356,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         };
         const { data: pData, error: pError } = await apiClient.from('payments').insert(paymentPayload as any).select().single();
         if (pError) console.error("Payment record error:", pError);
-        paymentRecord = (pData || paymentPayload) as unknown as Payment;
+        insertedPayments.push((pData || paymentPayload) as unknown as Payment);
       }
 
       let debtRecord: CustomerDebt | null = null;
@@ -1358,7 +1382,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         cart: [],
         sales: [sale, ...prev.sales.filter(s => s.id !== sale.id)],
         saleItems: [...saleItemsData.map((si, idx) => ({ ...si, id: `si-${Date.now()}-${idx}` } as unknown as SaleItem)), ...prev.saleItems],
-        payments: paymentRecord ? [paymentRecord, ...prev.payments] : prev.payments,
+        payments: insertedPayments.length > 0 ? [...insertedPayments, ...prev.payments] : prev.payments,
         customerDebts: debtRecord ? [debtRecord, ...prev.customerDebts] : prev.customerDebts,
         items: prev.items.map(it => {
           const cartItem = state.cart.find(ci => ci.item.id === it.id);

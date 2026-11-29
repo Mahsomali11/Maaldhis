@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import { router } from '@inertiajs/react';
-import { Search, Plus, Minus, ShoppingCart, ScanBarcode, LayoutGrid, Pencil, Monitor, ArrowLeft, X, Tag } from 'lucide-react';
+import { Search, Plus, Minus, ShoppingCart, ScanBarcode, LayoutGrid, Pencil, Monitor, ArrowLeft, X, Tag, Trash2 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { api as apiClient } from '@/api';
+import type { PaymentSplit } from '@/types';
 import { useBarcodeScanner } from '@/hooks/useBarcodeScanner';
 import { toast } from 'sonner';
 import { SearchableSelect } from '@/components/ui/searchable-select';
@@ -39,6 +40,10 @@ export default function StartSalePage() {
   const [selectedCustomer, setSelectedCustomer] = useState<string | null>(null);
   const [paidAmount, setPaidAmount] = useState('');
   const [paymentAccounts, setPaymentAccounts] = useState<PaymentAccount[]>([]);
+  const [splitRows, setSplitRows] = useState<{ id: string; payment_account_id: string; amount: string }[]>([
+    { id: 'split-1', payment_account_id: '', amount: '' },
+    { id: 'split-2', payment_account_id: '', amount: '' },
+  ]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isSubmittingRef = useRef(false);
   const [editingPrice, setEditingPrice] = useState<string | null>(null);
@@ -69,6 +74,10 @@ export default function StartSalePage() {
         if (data && data.length > 0) {
           setPaymentAccounts(data);
           setPaymentAccountId(data[0].id);
+          setSplitRows([
+            { id: 'split-1', payment_account_id: data[0].id, amount: '' },
+            { id: 'split-2', payment_account_id: data[1]?.id || data[0].id, amount: '' },
+          ]);
           return;
         }
         // Ensure a default Cash payment account exists so POS sales always post to an account ledger
@@ -85,6 +94,10 @@ export default function StartSalePage() {
         if (!cancelled && created?.id) {
           setPaymentAccounts([created as PaymentAccount]);
           setPaymentAccountId(created.id);
+          setSplitRows([
+            { id: 'split-1', payment_account_id: created.id, amount: '' },
+            { id: 'split-2', payment_account_id: created.id, amount: '' },
+          ]);
         }
       });
     return () => {
@@ -203,10 +216,19 @@ export default function StartSalePage() {
   const cartTotal = cartSubtotal + taxAmount;
 
   // Split / Partial Payment calculations
+  const splitTotalPaid = useMemo(() => {
+    return Math.round(
+      splitRows.reduce((sum, r) => sum + Math.max(0, parseFloat(r.amount) || 0), 0) * 100
+    ) / 100;
+  }, [splitRows]);
+
   const parsedPaid = saleType === 'cash'
     ? cartTotal
-    : (paidAmount === '' ? 0 : Math.max(0, Math.min(cartTotal, parseFloat(paidAmount) || 0)));
+    : saleType === 'mixed'
+      ? splitTotalPaid
+      : (paidAmount === '' ? 0 : Math.max(0, Math.min(cartTotal, parseFloat(paidAmount) || 0)));
   const remainingDebt = Math.max(0, Math.round((cartTotal - parsedPaid) * 100) / 100);
+  const needsCustomerForDebt = saleType === 'credit' || (saleType === 'mixed' && remainingDebt > 0.005);
 
   const handleBarcodeScan = async (barcode: string) => {
     if (!currentStore) return;
@@ -263,20 +285,57 @@ export default function StartSalePage() {
       toast.error('License expired or suspended. Please renew your subscription.');
       return;
     }
-    if (saleType !== 'cash' && !selectedCustomer) {
-      toast.error('Please select a customer for credit sales');
+    if (needsCustomerForDebt && !selectedCustomer) {
+      toast.error('Please select a customer to attach the remaining debt balance');
       return;
     }
+
+    let splitPayload: PaymentSplit[] | undefined;
+    if (saleType === 'mixed') {
+      splitPayload = splitRows
+        .map((row) => {
+          const amt = Math.round(Math.max(0, parseFloat(row.amount) || 0) * 100) / 100;
+          const acc = paymentAccounts.find((pa) => pa.id === row.payment_account_id) || paymentAccounts[0];
+          return {
+            payment_account_id: acc?.id || null,
+            account_name: acc?.account_name || 'Cash',
+            method: mapAccountTypeToPaymentMethod(acc?.account_type),
+            amount: amt,
+          };
+        })
+        .filter((sp) => sp.amount > 0);
+
+      if (splitPayload.length === 0 && remainingDebt <= 0.005) {
+        toast.error('Enter at least one payment amount in Split / Mixed checkout');
+        return;
+      }
+    }
+
     isSubmittingRef.current = true;
     setIsSubmitting(true);
     try {
       const paid = saleType === 'cash' ? cartTotal : parsedPaid;
-      const effectiveType = saleType === 'cash' ? 'cash' : (paid > 0 ? (remainingDebt > 0 ? 'mixed' : 'cash') : 'credit');
+      const effectiveType = saleType === 'cash'
+        ? 'cash'
+        : saleType === 'mixed'
+          ? (remainingDebt > 0.005 ? 'mixed' : 'cash')
+          : (paid > 0 ? (remainingDebt > 0.005 ? 'mixed' : 'cash') : 'credit');
       const selectedAcc = paymentAccounts.find((pa) => pa.id === paymentAccountId);
-      const methodLabel = effectiveType === 'cash'
-        ? mapAccountTypeToPaymentMethod(selectedAcc?.account_type)
-        : undefined;
-      const sale = await completeSale(effectiveType, selectedCustomer, paid, paymentAccountId, methodLabel);
+      const primaryAccountId = saleType === 'mixed'
+        ? (splitPayload?.[0]?.payment_account_id ?? paymentAccountId)
+        : paymentAccountId;
+      const methodLabel = saleType === 'mixed' && splitPayload && splitPayload.length > 0
+        ? splitPayload.map((sp) => sp.account_name).join(' + ')
+        : (effectiveType === 'cash' ? mapAccountTypeToPaymentMethod(selectedAcc?.account_type) : undefined);
+
+      const sale = await completeSale(
+        effectiveType,
+        needsCustomerForDebt ? selectedCustomer : (selectedCustomer || null),
+        paid,
+        primaryAccountId,
+        methodLabel,
+        splitPayload
+      );
       if (sale) {
         toast.success('Sale completed!');
         navigate('/receipt/' + sale.id);
@@ -540,7 +599,12 @@ export default function StartSalePage() {
                     setSaleType(type);
                     if (type === 'cash') setPaidAmount('');
                     else if (type === 'credit' && paidAmount === '') setPaidAmount('0');
-                    else if (type === 'mixed' && paidAmount === '') setPaidAmount((cartTotal / 2).toFixed(2));
+                    else if (type === 'mixed' && splitRows.length < 2) {
+                      setSplitRows([
+                        { id: `split-${Date.now()}-1`, payment_account_id: paymentAccounts[0]?.id || '', amount: '' },
+                        { id: `split-${Date.now()}-2`, payment_account_id: paymentAccounts[1]?.id || paymentAccounts[0]?.id || '', amount: '' },
+                      ]);
+                    }
                   }}
                   className={`flex-1 py-1 rounded-md text-[11px] font-bold capitalize transition-all ${saleType === type ? 'bg-primary text-primary-foreground shadow-2xs' : 'text-muted-foreground hover:text-foreground'}`}>
                   {type === 'mixed' ? 'Split / Mixed' : type}
@@ -548,8 +612,8 @@ export default function StartSalePage() {
               ))}
             </div>
 
-            {/* Customer Selector for Credit / Mixed Sales */}
-            {saleType !== 'cash' && (
+            {/* Customer Selector: required for Credit, or for Split/Mixed only when Remaining Balance > 0 */}
+            {needsCustomerForDebt && (
               <div className="relative">
                 <label className="text-[10px] font-bold text-foreground block mb-0.5">
                   Customer <span className="text-destructive">*</span>
@@ -570,8 +634,107 @@ export default function StartSalePage() {
               </div>
             )}
 
-            {/* Partial Payment / Split Payment Input */}
-            {saleType !== 'cash' && (
+            {/* Multi-Line Split Payment Engine */}
+            {saleType === 'mixed' && (
+              <div className="p-2.5 rounded-lg bg-muted/20 border border-border/60 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold text-foreground uppercase tracking-wider">Split Payment Methods</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextIdx = splitRows.length;
+                      const defaultAcc = paymentAccounts[nextIdx % Math.max(1, paymentAccounts.length)]?.id || paymentAccounts[0]?.id || '';
+                      setSplitRows(prev => [
+                        ...prev,
+                        { id: `split-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, payment_account_id: defaultAcc, amount: '' },
+                      ]);
+                    }}
+                    className="inline-flex items-center gap-1 text-[10px] font-bold text-primary hover:underline"
+                  >
+                    <Plus size={11} /> + Add Payment Method
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  {splitRows.map((row, idx) => {
+                    const otherSum = splitRows.reduce((s, r) => r.id === row.id ? s : s + Math.max(0, parseFloat(r.amount) || 0), 0);
+                    const rowRemaining = Math.max(0, Math.round((cartTotal - otherSum) * 100) / 100);
+                    return (
+                      <div key={row.id} className="flex items-center gap-1.5">
+                        <select
+                          value={row.payment_account_id}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSplitRows(prev => prev.map(r => r.id === row.id ? { ...r, payment_account_id: val } : r));
+                          }}
+                          className="w-[42%] h-8 px-2 rounded-lg border border-input bg-background text-[11px] font-semibold text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                          aria-label={`Payment method ${idx + 1}`}
+                        >
+                          {paymentAccounts.map((pa) => (
+                            <option key={pa.id} value={pa.id}>{pa.account_name}</option>
+                          ))}
+                        </select>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          placeholder="0.00"
+                          value={row.amount}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSplitRows(prev => prev.map(r => r.id === row.id ? { ...r, amount: val } : r));
+                          }}
+                          className="flex-1 min-w-0 h-8 px-2 rounded-lg border border-input bg-background text-xs font-bold text-foreground text-right focus:outline-none focus:ring-1 focus:ring-primary"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSplitRows(prev => prev.map(r => r.id === row.id ? { ...r, amount: rowRemaining.toFixed(2) } : r));
+                          }}
+                          title={`Fill remaining (${formatCurrency(rowRemaining)})`}
+                          className="h-8 px-2 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary text-[10px] font-bold shrink-0 transition-colors"
+                        >
+                          Fill
+                        </button>
+                        {splitRows.length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => setSplitRows(prev => prev.filter(r => r.id !== row.id))}
+                            title="Remove payment row"
+                            className="h-8 w-7 rounded-lg bg-destructive/10 hover:bg-destructive/20 text-destructive flex items-center justify-center shrink-0 transition-colors"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Live Split Summary */}
+                <div className="p-2 rounded-md bg-muted/40 border border-border/50 space-y-1 text-[11px]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Order Total:</span>
+                    <span className="font-bold text-foreground">{formatCurrency(cartTotal)}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Total Paid:</span>
+                    <span className="font-bold text-emerald-600 dark:text-emerald-400">{formatCurrency(splitTotalPaid)}</span>
+                  </div>
+                  <div className="flex items-center justify-between pt-0.5 border-t border-border/40">
+                    <span className={`font-bold ${remainingDebt > 0.005 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                      Remaining Balance:
+                    </span>
+                    <span className={`font-extrabold ${remainingDebt > 0.005 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                      {formatCurrency(remainingDebt)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Credit Tab Partial Payment Input */}
+            {saleType === 'credit' && (
               <div className="p-2 rounded-lg bg-muted/20 border border-border/60 space-y-1.5">
                 <div>
                   <div className="flex justify-between items-center mb-0.5">
@@ -635,7 +798,7 @@ export default function StartSalePage() {
               </div>
             )}
 
-            {(saleType === 'cash' || parsedPaid > 0) && paymentAccounts.length > 0 && (
+            {(saleType === 'cash' || (saleType === 'credit' && parsedPaid > 0)) && paymentAccounts.length > 0 && (
               <div className="relative">
                 <label className="text-[10px] font-bold text-foreground block mb-0.5">
                   {saleType === 'cash' ? 'Payment Method / Account' : 'Deposit Down Payment Into'}
@@ -702,10 +865,12 @@ export default function StartSalePage() {
             </>
           ) : !isLicenseActive ? (
             'License Expired / Suspended'
-          ) : saleType !== 'cash' && remainingDebt > 0 && parsedPaid > 0 ? (
+          ) : saleType !== 'cash' && remainingDebt > 0.005 && parsedPaid > 0 ? (
             `Charge ${formatCurrency(parsedPaid)} + Debt ${formatCurrency(remainingDebt)}`
-          ) : saleType !== 'cash' && remainingDebt > 0 ? (
+          ) : saleType !== 'cash' && remainingDebt > 0.005 ? (
             `Record Credit ${formatCurrency(remainingDebt)}`
+          ) : saleType === 'mixed' ? (
+            `Complete Split Sale (${formatCurrency(cartTotal)})`
           ) : (
             `Charge ${formatCurrency(cartTotal)}`
           )}

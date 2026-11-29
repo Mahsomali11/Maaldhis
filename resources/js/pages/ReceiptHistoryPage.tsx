@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react';
-import { router } from '@inertiajs/react';
+import { useState, useEffect, useMemo } from 'react';
+import { router, usePage } from '@inertiajs/react';
 import { useApp } from '@/context/AppContext';
 import PageHeader from '@/components/PageHeader';
+import { UnifiedReceiptModal } from '@/components/UnifiedReceipt';
 import { Printer, Eye, Share2, Download, FileText, Search, Receipt, X, CheckCircle2, RotateCcw, Box, ArrowUpRight, TrendingUp } from 'lucide-react';
 import { printReceipt, shareReceipt, type ReceiptFormat } from '@/lib/receipt-printer';
 import { toast } from 'sonner';
@@ -9,6 +10,8 @@ import { api as apiClient } from '@/api';
 
 export default function ReceiptHistoryPage() {
   const { sales, saleItems, pharmacySales, pharmacySaleItems, currentStore, formatCurrency, customers, payments, user } = useApp();
+  const { props: pageProps } = usePage<any>();
+  const activeStoreId = currentStore?.id || pageProps?.activeStore?.id || '';
   const navigate = (url: string, options?: any) => router.visit(url, options);
   const [dateTab, setDateTab] = useState<'all' | 'today' | 'month' | 'custom'>('all');
   const [fromDate, setFromDate] = useState('');
@@ -16,18 +19,50 @@ export default function ReceiptHistoryPage() {
   const [search, setSearch] = useState('');
   const [showFormatPicker, setShowFormatPicker] = useState(false);
   const [selectedSaleId, setSelectedSaleId] = useState<string | null>(null);
+  const [viewingReceipt, setViewingReceipt] = useState<any | null>(null);
   const [paymentAccounts, setPaymentAccounts] = useState<any[]>([]);
+  const [fetchedSales, setFetchedSales] = useState<any[]>([]);
+  const [fetchedSaleItems, setFetchedSaleItems] = useState<any[]>([]);
+  const [fetchedPharmSales, setFetchedPharmSales] = useState<any[]>([]);
+  const [fetchedPharmSaleItems, setFetchedPharmSaleItems] = useState<any[]>([]);
+  const [fetchedPayments, setFetchedPayments] = useState<any[]>([]);
 
   useEffect(() => {
-    if (currentStore?.id) {
-      apiClient.from('payment_accounts').select('*').eq('store_id', currentStore.id)
-        .then(({ data }) => { if (data) setPaymentAccounts(data); });
-    }
-  }, [currentStore?.id]);
+    if (!activeStoreId) return;
+    let cancelled = false;
 
-  const filterByDate = (dateString: string) => {
+    Promise.all([
+      apiClient.from('payment_accounts').select('*').eq('store_id', activeStoreId),
+      apiClient.from('sales').select('*').eq('store_id', activeStoreId).order('created_at', { ascending: false }),
+      apiClient.from('pharmacy_sales').select('*').eq('store_id', activeStoreId).order('created_at', { ascending: false }),
+      apiClient.from('payments').select('*').eq('store_id', activeStoreId).order('created_at', { ascending: false }),
+    ]).then(async ([accRes, salesRes, pharmSalesRes, payRes]) => {
+      if (cancelled) return;
+      if (accRes.data) setPaymentAccounts(accRes.data);
+      const sList = Array.isArray(salesRes.data) ? salesRes.data : [];
+      const psList = Array.isArray(pharmSalesRes.data) ? pharmSalesRes.data : [];
+      setFetchedSales(sList);
+      setFetchedPharmSales(psList);
+      if (Array.isArray(payRes.data)) setFetchedPayments(payRes.data);
+
+      if (sList.length > 0) {
+        const { data: siData } = await apiClient.from('sale_items').select('*');
+        if (!cancelled && Array.isArray(siData)) setFetchedSaleItems(siData);
+      }
+      if (psList.length > 0) {
+        const { data: psiData } = await apiClient.from('pharmacy_sale_items').select('*');
+        if (!cancelled && Array.isArray(psiData)) setFetchedPharmSaleItems(psiData);
+      }
+    }).catch(() => {});
+
+    return () => { cancelled = true; };
+  }, [activeStoreId]);
+
+  const filterByDate = (dateString?: string | null) => {
+    if (dateTab === 'all') return true;
     if (!dateString) return false;
     const d = new Date(dateString);
+    if (isNaN(d.getTime())) return false;
     const now = new Date();
     if (dateTab === 'today') return d.toDateString() === now.toDateString();
     if (dateTab === 'month') return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
@@ -44,12 +79,47 @@ export default function ReceiptHistoryPage() {
       }
       return true;
     }
-    return true; // 'all'
+    return true;
   };
 
+  const mergedRetailSales = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const s of fetchedSales) map.set(s.id, s);
+    for (const s of sales) if (!map.has(s.id)) map.set(s.id, s);
+    return Array.from(map.values());
+  }, [fetchedSales, sales]);
+
+  const mergedPharmSales = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const ps of fetchedPharmSales) map.set(ps.id, ps);
+    for (const ps of pharmacySales || []) if (!map.has(ps.id)) map.set(ps.id, ps);
+    return Array.from(map.values());
+  }, [fetchedPharmSales, pharmacySales]);
+
+  const mergedPayments = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const p of fetchedPayments) map.set(p.id, p);
+    for (const p of payments) if (!map.has(p.id)) map.set(p.id, p);
+    return Array.from(map.values());
+  }, [fetchedPayments, payments]);
+
+  const mergedSaleItems = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const si of fetchedSaleItems) map.set(si.id, si);
+    for (const si of saleItems) if (!map.has(si.id)) map.set(si.id, si);
+    return Array.from(map.values());
+  }, [fetchedSaleItems, saleItems]);
+
+  const mergedPharmSaleItems = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const psi of fetchedPharmSaleItems) map.set(psi.id, psi);
+    for (const psi of pharmacySaleItems || []) if (!map.has(psi.id)) map.set(psi.id, psi);
+    return Array.from(map.values());
+  }, [fetchedPharmSaleItems, pharmacySaleItems]);
+
   const unifiedSales = [
-    ...sales,
-    ...(pharmacySales || []).map((ps: any) => ({
+    ...mergedRetailSales,
+    ...mergedPharmSales.map((ps: any) => ({
       id: ps.id,
       store_id: ps.store_id,
       receipt_no: ps.invoice_number,
@@ -66,17 +136,21 @@ export default function ReceiptHistoryPage() {
       status: 'completed' as const,
       payment_account_id: ps.payment_account_id || null,
       sold_at: ps.created_at,
+      created_at: ps.created_at,
       is_pharmacy_sale: true,
     })),
   ];
 
   const unifiedSaleItems = [
-    ...saleItems,
-    ...(pharmacySaleItems || []).map((psi: any) => ({
+    ...mergedSaleItems,
+    ...mergedPharmSaleItems.map((psi: any) => ({
       id: psi.id,
       sale_id: psi.pharmacy_sale_id,
       item_id: psi.medicine_id,
-      item_name: `${psi.medicine_name} (${psi.unit_name})`,
+      item_name: psi.medicine_name || 'Medicine',
+      unit_name: psi.unit_name || null,
+      batch_number: psi.batch_number || null,
+      expiry_date: psi.expiry_date || null,
       quantity: Number(psi.quantity || 1),
       cost_price: 0,
       sell_price: Number(psi.unit_price || 0),
@@ -84,26 +158,44 @@ export default function ReceiptHistoryPage() {
     })),
   ];
 
+  const resolveSplitsAndMethod = (sale: any) => {
+    const salePayments = mergedPayments.filter(p =>
+      (p.sale_id === sale.id && p.payment_type === 'sale') ||
+      (p.payment_type === 'pharmacy_sale' && p.reference === sale.receipt_no)
+    );
+    const salePayment = salePayments[0];
+    const paymentSplits = Array.isArray(sale.payment_splits) && sale.payment_splits.length > 0
+      ? sale.payment_splits
+      : (salePayments.length > 1
+          ? salePayments.map(p => ({
+              payment_account_id: p.payment_account_id || null,
+              account_name: (p.payment_account_id && paymentAccounts.find(pa => pa.id === p.payment_account_id)?.account_name) || p.method,
+              method: p.method,
+              amount: Number(p.amount),
+            }))
+          : []);
+    const usedAccountId = sale.payment_account_id || salePayment?.payment_account_id;
+    const paymentMethod = paymentSplits.length > 1
+      ? paymentSplits.map((sp: any) => sp.account_name || sp.method).join(' + ')
+      : (usedAccountId
+          ? (paymentAccounts.find(p => p.id === usedAccountId)?.account_name || 'Card/Transfer')
+          : (salePayment ? salePayment.method : sale.sale_type));
+    return { paymentMethod, paymentSplits };
+  };
+
   const getRowMeta = (sale: any) => {
     const items = unifiedSaleItems.filter(si => si.sale_id === sale.id);
     const customerName = sale.customer_id
       ? (customers.find(c => c.id === sale.customer_id)?.name || sale.patient_name)
       : sale.patient_name;
-    const salePayment = payments.find(p =>
-      (p.sale_id === sale.id && p.payment_type === 'sale') ||
-      (p.payment_type === 'pharmacy_sale' && p.reference === sale.receipt_no)
-    );
-    const usedAccountId = sale.payment_account_id || salePayment?.payment_account_id;
-    const paymentMethod = usedAccountId
-      ? (paymentAccounts.find(p => p.id === usedAccountId)?.account_name || 'Card/Transfer')
-      : (salePayment ? salePayment.method : sale.sale_type);
-    return { items, customerName, paymentMethod };
+    const { paymentMethod, paymentSplits } = resolveSplitsAndMethod(sale);
+    return { items, customerName, paymentMethod, paymentSplits };
   };
 
   const dayReceipts = unifiedSales
     .filter(s => {
-      if (s.store_id !== currentStore?.id) return false;
-      if (!filterByDate(s.sold_at)) return false;
+      if (s.store_id !== activeStoreId) return false;
+      if (!filterByDate(s.sold_at || s.created_at)) return false;
       if (!search.trim()) return true;
       const q = search.trim().toLowerCase();
       const { customerName, paymentMethod } = getRowMeta(s);
@@ -113,7 +205,7 @@ export default function ReceiptHistoryPage() {
         String(paymentMethod || '').toLowerCase().includes(q)
       );
     })
-    .sort((a, b) => new Date(b.sold_at).getTime() - new Date(a.sold_at).getTime());
+    .sort((a, b) => new Date(b.sold_at || b.created_at).getTime() - new Date(a.sold_at || a.created_at).getTime());
 
   const revenueTitle =
     dateTab === 'today'
@@ -135,21 +227,15 @@ export default function ReceiptHistoryPage() {
 
   const getReceiptData = (saleId: string) => {
     const sale = unifiedSales.find(s => s.id === saleId) as any;
-    if (!sale || !currentStore) return null;
+    const storeObj = currentStore || pageProps?.activeStore;
+    if (!sale || !storeObj) return null;
     const items = unifiedSaleItems.filter(si => si.sale_id === sale.id);
     const customer = sale.customer_id
       ? customers.find(c => c.id === sale.customer_id) || (sale.patient_name ? ({ name: sale.patient_name } as any) : null)
       : (sale.patient_name ? ({ name: sale.patient_name } as any) : null);
-    const salePayment = payments.find(p =>
-      (p.sale_id === sale.id && p.payment_type === 'sale') ||
-      (p.payment_type === 'pharmacy_sale' && p.reference === sale.receipt_no)
-    );
-    const usedAccountId = sale.payment_account_id || salePayment?.payment_account_id;
-    const paymentMethod = usedAccountId 
-      ? (paymentAccounts.find(p => p.id === usedAccountId)?.account_name || 'Card/Transfer')
-      : (salePayment ? salePayment.method : sale.sale_type);
+    const { paymentMethod, paymentSplits } = resolveSplitsAndMethod(sale);
       
-    return { sale, items, customer, store: currentStore, cashierName: user?.full_name || '', formatCurrency, paymentMethod };
+    return { sale, items, customer, store: storeObj, cashierName: user?.full_name || '', formatCurrency, paymentMethod, paymentSplits };
   };
 
   const handlePrint = (saleId: string, format: ReceiptFormat) => {
@@ -172,12 +258,56 @@ export default function ReceiptHistoryPage() {
     const data = getReceiptData(saleId);
     if (!data) return;
     const result = await shareReceipt(data);
-    if (result === 'copied') toast.success('Receipt copied to clipboard!');
+    if (result === 'downloaded') toast.success(`Receipt-${data.sale.receipt_no}.pdf downloaded — ready to share.`);
   };
 
   const openFormatPicker = (saleId: string) => {
     setSelectedSaleId(saleId);
     setShowFormatPicker(true);
+  };
+
+  const handleViewReceipt = async (sale: any) => {
+    const data = getReceiptData(sale.id);
+    const localItems = data?.items || [];
+    setViewingReceipt({
+      sale,
+      items: localItems,
+      customer: data?.customer || null,
+      paymentMethod: data?.paymentMethod || sale.sale_type || 'Cash',
+      paymentSplits: data?.paymentSplits || [],
+      cashierName: user?.full_name || '',
+      isLoadingItems: localItems.length === 0,
+    });
+
+    try {
+      const res = await fetch(`/api/rest/v1/receipt-details/${encodeURIComponent(sale.id)}`, {
+        headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'same-origin',
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.success && json?.sale) {
+          setViewingReceipt((prev: any) => {
+            if (!prev || prev.sale?.id !== sale.id) return prev;
+            return {
+              ...prev,
+              sale: { ...prev.sale, ...json.sale },
+              items: Array.isArray(json.items) && json.items.length > 0 ? json.items : prev.items,
+              customer: json.customer || prev.customer,
+              paymentMethod: json.paymentMethod || prev.paymentMethod,
+              paymentSplits: json.paymentSplits || prev.paymentSplits,
+              cashierName: json.cashierName || prev.cashierName,
+              isLoadingItems: false,
+            };
+          });
+          return;
+        }
+      }
+    } catch {
+      // keep local fallback
+    }
+
+    setViewingReceipt((prev: any) => (prev && prev.sale?.id === sale.id ? { ...prev, isLoadingItems: false } : prev));
   };
 
   return (
@@ -323,7 +453,7 @@ export default function ReceiptHistoryPage() {
                           </td>
                           <td className="px-6 py-5 text-right">
                             <div className="flex items-center justify-end gap-2">
-                              <button onClick={() => navigate(`/receipt/${sale.id}`)} title="View Receipt Details"
+                              <button onClick={() => handleViewReceipt(sale)} title="View Receipt Details"
                                 className="w-10 h-10 flex items-center justify-center rounded-xl bg-muted text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors">
                                 <Eye size={16} />
                               </button>
@@ -389,7 +519,7 @@ export default function ReceiptHistoryPage() {
                           </div>
 
                           <div className="flex gap-2">
-                             <button onClick={() => navigate(`/receipt/${sale.id}`)} className="flex-1 py-2.5 rounded-xl bg-muted text-foreground hover:bg-accent text-xs font-bold flex items-center justify-center gap-1.5 transition-colors">
+                             <button onClick={() => handleViewReceipt(sale)} className="flex-1 py-2.5 rounded-xl bg-muted text-foreground hover:bg-accent text-xs font-bold flex items-center justify-center gap-1.5 transition-colors">
                                 <Eye size={14} /> View
                              </button>
                              <button onClick={() => openFormatPicker(sale.id)} className="flex-1 py-2.5 rounded-xl bg-muted text-foreground hover:bg-accent text-xs font-bold flex items-center justify-center gap-1.5 transition-colors">
@@ -517,6 +647,22 @@ export default function ReceiptHistoryPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {viewingReceipt && (
+        <UnifiedReceiptModal
+          open={Boolean(viewingReceipt)}
+          onClose={() => setViewingReceipt(null)}
+          sale={viewingReceipt.sale}
+          items={viewingReceipt.items || []}
+          customer={viewingReceipt.customer || null}
+          store={currentStore || pageProps?.activeStore}
+          cashierName={viewingReceipt.cashierName || user?.full_name || ''}
+          formatCurrency={formatCurrency}
+          paymentMethod={viewingReceipt.paymentMethod}
+          paymentSplits={viewingReceipt.paymentSplits}
+          isLoadingItems={Boolean(viewingReceipt.isLoadingItems)}
+        />
       )}
     </div>
   );

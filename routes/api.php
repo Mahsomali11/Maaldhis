@@ -123,7 +123,7 @@ Route::middleware(['auth:sanctum'])->group(function () {
             if (!$storeId) return response()->json(['error' => 'Store ID is required'], 400);
 
             // Fetch only lightweight or necessary historical data (limit to recent 500 to prevent bloat)
-            $recentSales = \App\Models\Sale::where('store_id', $storeId)->orderBy('sold_at', 'desc')->take(500)->get();
+            $recentSales = \App\Models\Sale::where('store_id', $storeId)->orderByRaw('COALESCE(sold_at, created_at) desc')->take(500)->get();
             $recentSalesIds = $recentSales->pluck('id');
             $purchases = \App\Models\Purchase::where('store_id', $storeId)->orderBy('created_at', 'desc')->take(200)->get();
             $purchaseIds = $purchases->pluck('id');
@@ -217,6 +217,20 @@ Route::middleware(['auth:sanctum'])->group(function () {
 
         Route::post('/pharmacy/dispense', [\App\Http\Controllers\PharmacyPosController::class, 'store']);
         Route::get('/pharmacy/sales-report', [\App\Http\Controllers\PharmacyPosController::class, 'salesReport']);
+        Route::get('/pharmacy/analytics', [\App\Http\Controllers\PharmacyPosController::class, 'analytics']);
+        Route::get('/pharmacy/returns', [\App\Http\Controllers\PharmacyReturnController::class, 'index']);
+        Route::post('/pharmacy/returns', [\App\Http\Controllers\PharmacyReturnController::class, 'store']);
+        Route::post('/pharmacy/sms-reminder', [\App\Http\Controllers\PharmacyPosController::class, 'sendSmsReminder']);
+        Route::get('/pharmacy/sms-logs', [\App\Http\Controllers\PharmacyPosController::class, 'smsLogs']);
+        Route::get('/pharmacy/reconciliations', [\App\Http\Controllers\PharmacyOperationsController::class, 'reconciliations']);
+        Route::post('/pharmacy/reconciliations', [\App\Http\Controllers\PharmacyOperationsController::class, 'storeReconciliation']);
+        Route::get('/pharmacy/controlled-logs', [\App\Http\Controllers\PharmacyOperationsController::class, 'controlledLogs']);
+        Route::get('/pharmacy/batch-transfers', [\App\Http\Controllers\PharmacyOperationsController::class, 'batchTransfers']);
+        Route::post('/pharmacy/batch-transfers', [\App\Http\Controllers\PharmacyOperationsController::class, 'storeBatchTransfer']);
+        Route::get('/pharmacy/shift-summary', [\App\Http\Controllers\PharmacyOperationsController::class, 'shiftSummary']);
+        Route::post('/pharmacy/shift-close', [\App\Http\Controllers\PharmacyOperationsController::class, 'closeShift']);
+        Route::get('/pharmacy/write-offs', [\App\Http\Controllers\PharmacyOperationsController::class, 'writeOffs']);
+        Route::post('/pharmacy/write-offs', [\App\Http\Controllers\PharmacyOperationsController::class, 'storeWriteOff']);
         Route::get('/pharmacy/doctors', [\App\Http\Controllers\DoctorController::class, 'index']);
         Route::post('/pharmacy/doctors', [\App\Http\Controllers\DoctorController::class, 'store']);
         Route::put('/pharmacy/doctors/{id}', [\App\Http\Controllers\DoctorController::class, 'update']);

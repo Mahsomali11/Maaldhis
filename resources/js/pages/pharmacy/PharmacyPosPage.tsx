@@ -4,15 +4,19 @@ import { useApp } from '@/context/AppContext';
 import { api } from '@/api';
 import { mapAccountToPaymentMethod } from '@/lib/accounting';
 import PageHeader from '@/components/PageHeader';
+import { UnifiedReceiptModal } from '@/components/UnifiedReceipt';
+import PharmacyReturnModal from '@/components/pharmacy/PharmacyReturnModal';
+import ConnectionStatusBadge from '@/components/pharmacy/ConnectionStatusBadge';
 import {
   ShoppingCart, Search, Plus, Minus, Trash2, Check, ArrowRight,
   FileText, Pill, Layers, Clock, AlertTriangle, User, DollarSign,
-  Printer, CheckCircle2, RefreshCw, X, ShieldAlert, Sparkles
+  Printer, CheckCircle2, RefreshCw, X, ShieldAlert, Sparkles, RotateCcw
 } from 'lucide-react';
 import {
   PharmacyMedicine, PharmacyUnit, PharmacyBatch, Prescription, PrescriptionItem,
   calculateDaysUntilExpiry, getExpiryBadge, allocateBatchesFefo, formatMultiUnitStock
 } from '@/lib/pharmacy';
+import { checkAllergyConflicts, checkDrugInteractions } from '@/lib/pharmacy-safety';
 import { toast } from 'sonner';
 
 interface CartItem {
@@ -23,6 +27,9 @@ interface CartItem {
   allocations: { batch: PharmacyBatch; deductBaseQty: number }[];
   warning?: string;
   directions?: string;
+  prescriptionItemId?: string;
+  orderedQty?: number;
+  alreadyDispensedQty?: number;
 }
 
 interface RegisteredPersonOption {
@@ -53,9 +60,12 @@ function normalizeDateOnly(rawDate?: string | null): string | null {
 }
 
 export default function PharmacyPosPage() {
-  const { currentStore, formatCurrency, user, refreshData, customers } = useApp();
+  const { currentStore, formatCurrency, user, refreshData, customers, customerDebts, pharmacySales, pharmacySaleItems } = useApp();
   const { url } = usePage();
   const navigate = (url: string) => router.visit(url);
+  const canManagePharmacyOps = !['cashier', 'dispensary_tech', 'dispenser', 'billing_clerk', 'staff'].includes(
+    String(user?.role || '').toLowerCase()
+  );
 
   // Read ?rxId from URL if navigated from prescription queue
   const searchParams = new URLSearchParams(url.includes('?') ? url.split('?')[1] : '');
@@ -99,6 +109,9 @@ export default function PharmacyPosPage() {
   // Receipt & Prescription Drawers
   const [showRxDrawer, setShowRxDrawer] = useState(false);
   const [completedSale, setCompletedSale] = useState<any | null>(null);
+  const [showSafetyConfirmModal, setShowSafetyConfirmModal] = useState(false);
+  const [showReturnModal, setShowReturnModal] = useState(false);
+  const [showPatientDrawer, setShowPatientDrawer] = useState(false);
   const receiptRef = useRef<HTMLDivElement>(null);
 
   const loadData = async () => {
@@ -109,7 +122,7 @@ export default function PharmacyPosPage() {
         api.from('pharmacy_medicines').select('*').eq('store_id', currentStore.id).eq('is_active', true),
         api.from('pharmacy_units').select('*').eq('store_id', currentStore.id),
         api.from('pharmacy_batches').select('*').eq('store_id', currentStore.id),
-        api.from('prescriptions').select('*').eq('store_id', currentStore.id).eq('status', 'pending'),
+        api.from('prescriptions').select('*').eq('store_id', currentStore.id),
         api.from('prescription_items').select('*'),
         api.from('patients').select('*').eq('store_id', currentStore.id),
         api.from('payment_accounts').select('*').eq('store_id', currentStore.id),
@@ -118,7 +131,11 @@ export default function PharmacyPosPage() {
       if (medRes.data) setMedicines(medRes.data);
       if (unitRes.data) setUnits(unitRes.data);
       if (batchRes.data) setBatches(batchRes.data);
-      if (rxRes.data) setPrescriptions(rxRes.data);
+      if (rxRes.data) {
+        setPrescriptions(
+          rxRes.data.filter((rx: any) => rx.status === 'pending' || rx.status === 'partially_dispensed')
+        );
+      }
       if (rxItemRes.data) setPrescriptionItems(rxItemRes.data);
       if (ptRes.data) setPatients(ptRes.data);
       if (accRes.data) {
@@ -171,14 +188,39 @@ export default function PharmacyPosPage() {
       is_default_selling: true,
     };
 
+    const sellableBatches = batches.filter(
+      b => b.medicine_id === med.id && b.status === 'active' && b.current_stock_base > 0 && calculateDaysUntilExpiry(b.expiry_date) > 0
+    );
+    const totalSellableBase = sellableBatches.reduce((sum, b) => sum + (Number(b.current_stock_base) || 0), 0);
+    const hasExpiredStock = batches.some(
+      b => b.medicine_id === med.id && b.current_stock_base > 0 && (b.status === 'expired' || calculateDaysUntilExpiry(b.expiry_date) <= 0)
+    );
+
+    if (totalSellableBase <= 0) {
+      toast.error(
+        hasExpiredStock
+          ? `${med.brand_name} is expired and cannot be sold in POS.`
+          : `${med.brand_name} has no sellable stock remaining.`
+      );
+      return;
+    }
+
+    const existingItem = cart.find(item => item.medicine.id === med.id && item.unit.id === unitToUse.id);
+    const nextQty = existingItem ? existingItem.quantity + 1 : 1;
+    const baseNeeded = nextQty * unitToUse.multiplier_to_base;
+    if (baseNeeded > totalSellableBase) {
+      toast.error(`Only ${totalSellableBase} non-expired base units available for ${med.brand_name}.`);
+      return;
+    }
+
     setCart(prev => {
       const existingIdx = prev.findIndex(item => item.medicine.id === med.id && item.unit.id === unitToUse.id);
 
       if (existingIdx >= 0) {
         const updated = [...prev];
         const newQty = updated[existingIdx].quantity + 1;
-        const baseNeeded = newQty * unitToUse.multiplier_to_base;
-        const allocations = calculateFefoForMedicine(med.id, baseNeeded);
+        const nextBaseNeeded = newQty * unitToUse.multiplier_to_base;
+        const allocations = calculateFefoForMedicine(med.id, nextBaseNeeded);
 
         updated[existingIdx] = {
           ...updated[existingIdx],
@@ -187,8 +229,8 @@ export default function PharmacyPosPage() {
         };
         return updated;
       } else {
-        const baseNeeded = 1 * unitToUse.multiplier_to_base;
-        const allocations = calculateFefoForMedicine(med.id, baseNeeded);
+        const initialBaseNeeded = 1 * unitToUse.multiplier_to_base;
+        const allocations = calculateFefoForMedicine(med.id, initialBaseNeeded);
 
         return [
           ...prev,
@@ -437,6 +479,11 @@ export default function PharmacyPosPage() {
       }
 
       if (matchedMed) {
+        const orderedQty = Number(rxItem.quantity) || 1;
+        const alreadyDispensed = Number(rxItem.dispensed_quantity || 0);
+        const remainingQty = Math.max(0, Number((orderedQty - alreadyDispensed).toFixed(3)));
+        if (remainingQty <= 0) continue;
+
         const medUnits = units.filter(u => u.medicine_id === matchedMed.id);
         const matchedUnit = medUnits.find(u => u.unit_name.toLowerCase() === (rxItem.unit_name || '').toLowerCase())
           || medUnits.find(u => u.is_default_selling)
@@ -452,7 +499,12 @@ export default function PharmacyPosPage() {
             is_default_selling: true,
           };
 
-        const qty = Number(rxItem.quantity) || 1;
+        const sellableBase = batches
+          .filter(b => b.medicine_id === matchedMed.id && b.status === 'active' && b.current_stock_base > 0 && calculateDaysUntilExpiry(b.expiry_date) > 0)
+          .reduce((sum, b) => sum + (Number(b.current_stock_base) || 0), 0);
+        const mult = Math.max(1, Number(matchedUnit.multiplier_to_base || 1));
+        const maxFulfillableUnits = Math.floor(sellableBase / mult);
+        const qty = maxFulfillableUnits > 0 && maxFulfillableUnits < remainingQty ? maxFulfillableUnits : remainingQty;
         const baseNeeded = qty * matchedUnit.multiplier_to_base;
         const allocations = calculateFefoForMedicine(matchedMed.id, baseNeeded);
 
@@ -463,6 +515,9 @@ export default function PharmacyPosPage() {
           availableUnits: medUnits,
           allocations,
           directions: rxItem.instructions || `${rxItem.dosage || ''} ${rxItem.frequency || ''}`,
+          prescriptionItemId: rxItem.id,
+          orderedQty,
+          alreadyDispensedQty: alreadyDispensed,
         });
       }
     }
@@ -477,13 +532,39 @@ export default function PharmacyPosPage() {
     setShowRxDrawer(false);
   };
 
-  // Financial Computations
+  // Financial Computations (Cash vs Credit pricing + Minimum Cost Guard)
+  const getEffectiveUnitPrice = (item: CartItem) => {
+    if (paymentMethod === 'credit' && item.unit.credit_price && Number(item.unit.credit_price) > 0) {
+      return Number(item.unit.credit_price);
+    }
+    return Number(item.unit.price || 0);
+  };
+
   const subtotal = useMemo(() => {
-    return cart.reduce((acc, item) => acc + (item.quantity * item.unit.price), 0);
-  }, [cart]);
+    return cart.reduce((acc, item) => acc + (item.quantity * getEffectiveUnitPrice(item)), 0);
+  }, [cart, paymentMethod]);
 
   const discount = Math.max(0, parseFloat(discountAmount) || 0);
   const netTotal = Math.max(0, Number((subtotal - discount).toFixed(2)));
+
+  const belowCostWarnings = useMemo(() => {
+    const warnings: { medicineName: string; effectiveUnitPrice: number; unitCost: number }[] = [];
+    const discountRatio = subtotal > 0 ? Math.max(0, (subtotal - discount) / subtotal) : 1;
+    for (const item of cart) {
+      const mult = Math.max(1, Number(item.unit.multiplier_to_base || 1));
+      const batchCost = Number(item.allocations[0]?.batch?.cost_per_base_unit || 0) * mult;
+      const unitCost = batchCost > 0 ? batchCost : Number(item.unit.cost_price || 0);
+      const effectivePrice = getEffectiveUnitPrice(item) * discountRatio;
+      if (unitCost > 0 && effectivePrice + 0.001 < unitCost) {
+        warnings.push({
+          medicineName: item.medicine.brand_name,
+          effectiveUnitPrice: Number(effectivePrice.toFixed(2)),
+          unitCost: Number(unitCost.toFixed(2)),
+        });
+      }
+    }
+    return warnings;
+  }, [cart, subtotal, discount, paymentMethod]);
   const rawCreditPaid = paidAmount.trim() === '' ? 0 : (parseFloat(paidAmount) || 0);
   const amountPaidEffective = paymentMethod === 'cash'
     ? netTotal
@@ -492,9 +573,52 @@ export default function PharmacyPosPage() {
     ? 0
     : Math.max(0, Number((netTotal - amountPaidEffective).toFixed(2)));
 
+  const selectedPatientRecord = useMemo(() => {
+    const ptId = selectedPerson?.patientId || selectedPatientId;
+    return ptId ? patients.find((p: any) => p.id === ptId) || null : null;
+  }, [patients, selectedPerson, selectedPatientId]);
+
+  const selectedCustomerRecord = useMemo(() => {
+    if (selectedPerson?.customerId) {
+      return customers.find((c: any) => c.id === selectedPerson.customerId) || null;
+    }
+    if (selectedPerson?.name) {
+      return customers.find((c: any) => c.name.toLowerCase() === selectedPerson.name.toLowerCase()) || null;
+    }
+    return null;
+  }, [customers, selectedPerson]);
+
+  const currentPatientDebt = useMemo(() => {
+    if (!selectedPerson) return 0;
+    const custId = selectedPerson.customerId || selectedCustomerRecord?.id;
+    return (customerDebts || [])
+      .filter((d: any) => d.status !== 'settled' && ((custId && d.customer_id === custId) || d.customer_name?.toLowerCase() === selectedPerson.name.toLowerCase()))
+      .reduce((sum: number, d: any) => sum + Number(d.balance_amount || 0), 0);
+  }, [customerDebts, selectedPerson, selectedCustomerRecord]);
+
+  const patientCreditLimit = Number(selectedPatientRecord?.credit_limit ?? selectedCustomerRecord?.credit_limit ?? 0);
+  const projectedDebtBalance = Number((currentPatientDebt + balanceRemaining).toFixed(2));
+  const creditLimitExceeded = paymentMethod === 'credit' && patientCreditLimit > 0 && projectedDebtBalance > patientCreditLimit;
+
+  const cartAllergyWarnings = useMemo(
+    () => checkAllergyConflicts(cart.map(c => c.medicine), selectedPatientRecord?.allergies),
+    [cart, selectedPatientRecord?.allergies]
+  );
+
+  const cartInteractionWarnings = useMemo(
+    () => checkDrugInteractions(cart.map(c => c.medicine)),
+    [cart]
+  );
+
+  const hasCartSafetyWarnings = cartAllergyWarnings.length > 0 || cartInteractionWarnings.length > 0 || belowCostWarnings.length > 0 || creditLimitExceeded;
+
   // Dispense & Checkout
-  const handleDispenseAndCheckout = async () => {
+  const handleDispenseAndCheckout = async (bypassSafety = false) => {
     if (!currentStore?.id) return;
+    if (hasCartSafetyWarnings && !bypassSafety) {
+      setShowSafetyConfirmModal(true);
+      return;
+    }
     if (cart.length === 0) {
       toast.error('Dispensary cart is empty.');
       return;
@@ -508,6 +632,23 @@ export default function PharmacyPosPage() {
     if (paymentMethod === 'credit' && rawCreditPaid > netTotal) {
       toast.error('Amount paid now cannot exceed net total.');
       return;
+    }
+
+    // Block expired or unallocated items before creating sale
+    for (const item of cart) {
+      const neededBase = item.quantity * (Number(item.unit.multiplier_to_base) || 1);
+      const allocatedBase = item.allocations.reduce((s, a) => s + (Number(a.deductBaseQty) || 0), 0);
+      const hasExpiredAlloc = item.allocations.some(
+        a => a.batch.status === 'expired' || a.batch.status === 'quarantined' || calculateDaysUntilExpiry(a.batch.expiry_date) <= 0
+      );
+      if (hasExpiredAlloc) {
+        toast.error(`${item.medicine.brand_name} contains an expired or quarantined batch and cannot be sold.`);
+        return;
+      }
+      if (item.allocations.length === 0 || allocatedBase < neededBase) {
+        toast.error(`${item.medicine.brand_name} has insufficient non-expired stock (${allocatedBase} of ${neededBase} base units available).`);
+        return;
+      }
     }
 
     setIsSubmitting(true);
@@ -552,7 +693,8 @@ export default function PharmacyPosPage() {
             const allocQty = item.allocations.length > 1
               ? Number((alloc.deductBaseQty / Math.max(1, item.unit.multiplier_to_base || 1)).toFixed(3))
               : item.quantity;
-            const allocTotal = Number((allocQty * item.unit.price).toFixed(2));
+            const effectiveUnitPrice = getEffectiveUnitPrice(item);
+            const allocTotal = Number((allocQty * effectiveUnitPrice).toFixed(2));
 
             saleItemsToInsert.push({
               pharmacy_sale_id: saleData.id,
@@ -566,7 +708,7 @@ export default function PharmacyPosPage() {
               quantity: allocQty,
               multiplier_to_base: item.unit.multiplier_to_base,
               base_quantity_deducted: alloc.deductBaseQty,
-              unit_price: item.unit.price,
+              unit_price: effectiveUnitPrice,
               total_price: allocTotal,
             });
 
@@ -595,8 +737,8 @@ export default function PharmacyPosPage() {
             quantity: item.quantity,
             multiplier_to_base: item.unit.multiplier_to_base,
             base_quantity_deducted: baseQtyNeeded,
-            unit_price: item.unit.price,
-            total_price: Number((item.quantity * item.unit.price).toFixed(2)),
+            unit_price: getEffectiveUnitPrice(item),
+            total_price: Number((item.quantity * getEffectiveUnitPrice(item)).toFixed(2)),
           });
         }
       }
@@ -662,10 +804,43 @@ export default function PharmacyPosPage() {
         }
       }
 
-      // If tied to a prescription, mark it as dispensed!
+      // If tied to a prescription, update each item's dispensed_quantity & compute Partial vs Full status
       if (activePrescriptionId) {
+        const rxItemsForRx = prescriptionItems.filter(pi => pi.prescription_id === activePrescriptionId);
+        const updatedById = new Map<string, number>();
+
+        for (const pi of rxItemsForRx) {
+          updatedById.set(pi.id, Number(pi.dispensed_quantity || 0));
+        }
+
+        for (const cartItem of cart) {
+          let targetRxItem = cartItem.prescriptionItemId
+            ? rxItemsForRx.find(pi => pi.id === cartItem.prescriptionItemId)
+            : undefined;
+          if (!targetRxItem) {
+            targetRxItem = rxItemsForRx.find(
+              pi => pi.medicine_id === cartItem.medicine.id && ((updatedById.get(pi.id) || 0) + 0.0001) < Number(pi.quantity)
+            ) || rxItemsForRx.find(pi => pi.medicine_id === cartItem.medicine.id);
+          }
+
+          if (targetRxItem) {
+            const nextDispensed = Number(((updatedById.get(targetRxItem.id) || 0) + Number(cartItem.quantity || 0)).toFixed(3));
+            updatedById.set(targetRxItem.id, nextDispensed);
+            await api.from('prescription_items').update({
+              dispensed_quantity: nextDispensed,
+              is_dispensed: nextDispensed + 0.0001 >= Number(targetRxItem.quantity),
+            }).eq('id', targetRxItem.id);
+          }
+        }
+
+        const allFulfilled = rxItemsForRx.length > 0 && rxItemsForRx.every(
+          pi => (updatedById.get(pi.id) || 0) + 0.0001 >= Number(pi.quantity)
+        );
+        const anyFulfilled = rxItemsForRx.some(pi => (updatedById.get(pi.id) || 0) > 0);
+        const nextRxStatus = allFulfilled ? 'dispensed' : (anyFulfilled ? 'partially_dispensed' : 'pending');
+
         await api.from('prescriptions').update({
-          status: 'dispensed',
+          status: nextRxStatus,
           dispensed_at: new Date().toISOString(),
           dispensed_by: user?.full_name || user?.name || 'Pharmacist',
         }).eq('id', activePrescriptionId);
@@ -721,6 +896,20 @@ export default function PharmacyPosPage() {
         title="Pharmacy POS & Dispensary Register"
         rightAction={
           <div className="flex items-center gap-2">
+            <ConnectionStatusBadge />
+            <button
+              onClick={() => {
+                if (!canManagePharmacyOps) {
+                  toast.error('Your role does not have permission to process returns or refunds.');
+                  return;
+                }
+                setShowReturnModal(true);
+              }}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30 hover:bg-amber-500/25 transition-colors shadow-sm"
+            >
+              <RotateCcw size={14} />
+              <span>Return / Exchange</span>
+            </button>
             <button
               onClick={() => setShowRxDrawer(true)}
               className="flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold bg-purple-500/15 text-purple-600 dark:text-purple-400 border border-purple-500/30 hover:bg-purple-500/25 transition-colors shadow-sm"
@@ -739,7 +928,54 @@ export default function PharmacyPosPage() {
         }
       />
 
-      <div className="p-4 md:p-6 max-w-[1600px] mx-auto mt-2">
+      <div className="p-4 md:p-6 max-w-[1600px] mx-auto mt-2 space-y-3">
+        {(() => {
+          const sellableBatchesAll = batches.filter(
+            b => b.status === 'active' && b.current_stock_base > 0 && calculateDaysUntilExpiry(b.expiry_date) > 0
+          );
+          const expiringSoon = sellableBatchesAll.filter(b => calculateDaysUntilExpiry(b.expiry_date) <= 60);
+          const lowStockMeds = medicines.filter(med => {
+            const stock = sellableBatchesAll
+              .filter(b => b.medicine_id === med.id)
+              .reduce((sum, b) => sum + (Number(b.current_stock_base) || 0), 0);
+            return stock <= Math.max(1, Number(med.reorder_level ?? 10));
+          });
+          if (expiringSoon.length === 0 && lowStockMeds.length === 0) return null;
+          return (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {expiringSoon.length > 0 && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 flex items-center gap-2.5 text-xs">
+                  <AlertTriangle size={15} className="text-rose-500 shrink-0" />
+                  <div className="min-w-0">
+                    <span className="font-bold text-rose-600 dark:text-rose-400">Expiring Soon ({expiringSoon.length}): </span>
+                    <span className="text-muted-foreground truncate">
+                      {expiringSoon.slice(0, 3).map(b => {
+                        const m = medicines.find(med => med.id === b.medicine_id);
+                        return `${m?.brand_name || 'Medicine'} (${b.batch_number}, ${calculateDaysUntilExpiry(b.expiry_date)}d)`;
+                      }).join(', ')}
+                    </span>
+                  </div>
+                </div>
+              )}
+              {lowStockMeds.length > 0 && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-center gap-2.5 text-xs">
+                  <AlertTriangle size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                  <div className="min-w-0">
+                    <span className="font-bold text-amber-700 dark:text-amber-400">Low Stock ({lowStockMeds.length}): </span>
+                    <span className="text-muted-foreground truncate">
+                      {lowStockMeds.slice(0, 3).map(m => {
+                        const st = sellableBatchesAll
+                          .filter(b => b.medicine_id === m.id)
+                          .reduce((s, b) => s + (Number(b.current_stock_base) || 0), 0);
+                        return `${m.brand_name} (${st} left)`;
+                      }).join(', ')}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           
           {/* Left 7 Columns: Drug Catalog Browser & Quick Selector */}
@@ -750,9 +986,32 @@ export default function PharmacyPosPage() {
                 <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" size={16} />
                 <input
                   type="text"
-                  placeholder="Scan barcode or type brand / generic name..."
+                  placeholder="Scan barcode, SKU, batch # (press Enter) or type name..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter') return;
+                    const code = searchQuery.trim().toLowerCase();
+                    if (!code) return;
+                    e.preventDefault();
+                    const matchedUnit = units.find(u => u.barcode && u.barcode.toLowerCase() === code);
+                    const matchedBatch = batches.find(b => b.batch_number && b.batch_number.toLowerCase() === code);
+                    const matchedMed =
+                      medicines.find(m => (m.barcode && m.barcode.toLowerCase() === code) || (m.sku && m.sku.toLowerCase() === code)) ||
+                      (matchedUnit ? medicines.find(m => m.id === matchedUnit.medicine_id) : undefined) ||
+                      (matchedBatch ? medicines.find(m => m.id === matchedBatch.medicine_id) : undefined);
+
+                    if (matchedBatch && (matchedBatch.status === 'expired' || matchedBatch.status === 'quarantined' || calculateDaysUntilExpiry(matchedBatch.expiry_date) <= 0)) {
+                      toast.error(`Batch ${matchedBatch.batch_number} is expired or quarantined and cannot be sold.`);
+                      return;
+                    }
+                    if (matchedMed) {
+                      handleAddToCart(matchedMed, matchedUnit);
+                      setSearchQuery('');
+                    } else {
+                      toast.error(`No medicine or batch matched "${searchQuery.trim()}".`);
+                    }
+                  }}
                   className="w-full pl-10 pr-4 h-11 rounded-xl border border-input bg-card text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary shadow-sm"
                 />
               </div>
@@ -774,15 +1033,26 @@ export default function PharmacyPosPage() {
               {filteredCatalog.map((med) => {
                 const medUnits = units.filter(u => u.medicine_id === med.id);
                 const defaultUnit = medUnits.find(u => u.is_default_selling) || medUnits[0];
-                const medBatches = batches.filter(b => b.medicine_id === med.id && b.status === 'active' && b.current_stock_base > 0);
+                const medBatches = batches
+                  .filter(b => b.medicine_id === med.id && b.status === 'active' && b.current_stock_base > 0 && calculateDaysUntilExpiry(b.expiry_date) > 0)
+                  .sort((a, b) => new Date(a.expiry_date).getTime() - new Date(b.expiry_date).getTime());
+                const expiredBatchesForMed = batches.filter(
+                  b => b.medicine_id === med.id && b.current_stock_base > 0 && (b.status === 'expired' || calculateDaysUntilExpiry(b.expiry_date) <= 0)
+                );
                 const totalBase = medBatches.reduce((acc, b) => acc + (Number(b.current_stock_base) || 0), 0);
+                const isExpiredOnly = totalBase <= 0 && expiredBatchesForMed.length > 0;
+                const isLowStock = totalBase > 0 && totalBase <= Math.max(1, Number(med.reorder_level ?? 10));
                 const earliestBatch = medBatches[0];
                 const earliestBadge = earliestBatch ? getExpiryBadge(earliestBatch.expiry_date, earliestBatch.status) : null;
 
                 return (
                   <div
                     key={med.id}
-                    className="p-4 rounded-2xl border border-border bg-card hover:border-emerald-500/50 hover:shadow-md transition-all flex flex-col justify-between group cursor-pointer"
+                    className={`p-4 rounded-2xl border bg-card transition-all flex flex-col justify-between group ${
+                      totalBase <= 0
+                        ? 'border-rose-500/30 opacity-75 cursor-not-allowed'
+                        : 'border-border hover:border-emerald-500/50 hover:shadow-md cursor-pointer'
+                    }`}
                     onClick={() => handleAddToCart(med, defaultUnit)}
                   >
                     <div>
@@ -790,11 +1060,18 @@ export default function PharmacyPosPage() {
                         <span className="font-bold text-sm text-foreground line-clamp-1 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
                           {med.brand_name}
                         </span>
-                        {med.requires_prescription && (
-                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-500/15 text-rose-500 shrink-0">
-                            Rx
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1 shrink-0">
+                          {isLowStock && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                              Low Stock
+                            </span>
+                          )}
+                          {med.requires_prescription && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-500/15 text-rose-500">
+                              Rx
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <p className="text-xs text-muted-foreground italic line-clamp-1">{med.generic_name}</p>
                       <p className="text-[11px] text-muted-foreground mt-0.5 font-medium">
@@ -815,11 +1092,19 @@ export default function PharmacyPosPage() {
                       {/* FEFO Batch Indicator */}
                       <div className="flex items-center justify-between text-[10px]">
                         <span className="text-muted-foreground">
-                          Stock: <b className={totalBase === 0 ? 'text-rose-500' : 'text-foreground'}>{totalBase} base</b>
+                          Stock: <b className={totalBase === 0 ? 'text-rose-500' : isLowStock ? 'text-amber-600 dark:text-amber-400' : 'text-foreground'}>{totalBase} base</b>
                         </span>
-                        {earliestBadge && (
+                        {isExpiredOnly ? (
+                          <span className="px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-bold">
+                            Expired (Blocked)
+                          </span>
+                        ) : earliestBadge ? (
                           <span className={`px-1.5 py-0.5 rounded-full ${earliestBadge.className}`}>
                             FEFO: {earliestBadge.label}
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground font-semibold">
+                            Out of Stock
                           </span>
                         )}
                       </div>
@@ -869,14 +1154,26 @@ export default function PharmacyPosPage() {
                     <User size={13} className="text-primary" />
                     <span>Patient:</span>
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowNewPatientForm(prev => !prev)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-primary/10 text-primary hover:bg-primary/20 transition-colors"
-                  >
-                    {showNewPatientForm ? <X size={11} /> : <Plus size={11} />}
-                    <span>{showNewPatientForm ? 'Close' : 'Register Patient'}</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {isRegisteredPerson && (
+                      <button
+                        type="button"
+                        onClick={() => setShowPatientDrawer(true)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-500/20 transition-colors"
+                      >
+                        <FileText size={11} />
+                        <span>Clinical Profile</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowNewPatientForm(prev => !prev)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-primary/10 text-primary hover:bg-primary/20 transition-colors"
+                    >
+                      {showNewPatientForm ? <X size={11} /> : <Plus size={11} />}
+                      <span>{showNewPatientForm ? 'Close' : 'Register Patient'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 <select
@@ -904,6 +1201,15 @@ export default function PharmacyPosPage() {
                     </span>
                   )}
                 </div>
+
+                {selectedPatientRecord?.allergies && (
+                  <div className="px-2.5 py-1.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[11px] text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
+                    <ShieldAlert size={13} className="shrink-0 text-rose-600 dark:text-rose-400" />
+                    <span className="truncate">
+                      <strong>Allergies:</strong> {selectedPatientRecord.allergies}
+                    </span>
+                  </div>
+                )}
 
                 {showNewPatientForm && (
                   <form onSubmit={handleQuickRegisterPatient} className="pt-2 border-t border-border/60 space-y-1.5">
@@ -957,7 +1263,7 @@ export default function PharmacyPosPage() {
               {/* Cart Items List */}
               <div className="space-y-2.5 max-h-[320px] overflow-y-auto pr-1">
                 {cart.map((item, idx) => {
-                  const lineTotal = item.quantity * item.unit.price;
+                  const lineTotal = item.quantity * getEffectiveUnitPrice(item);
                   const primaryAlloc = item.allocations[0];
                   const batchBadge = primaryAlloc ? getExpiryBadge(primaryAlloc.batch.expiry_date, primaryAlloc.batch.status) : null;
 
@@ -970,6 +1276,12 @@ export default function PharmacyPosPage() {
                         <div className="min-w-0">
                           <p className="font-bold text-foreground text-sm truncate">{item.medicine.brand_name}</p>
                           <p className="text-[11px] text-muted-foreground italic truncate">{item.medicine.generic_name}</p>
+                          {item.orderedQty !== undefined && (
+                            <p className="text-[10px] font-bold text-purple-600 dark:text-purple-400 mt-0.5">
+                              Rx Ordered: {item.orderedQty} • Remaining before dispense: {Math.max(0, Number((item.orderedQty - (item.alreadyDispensedQty || 0)).toFixed(3)))}
+                              {item.quantity < Math.max(0, item.orderedQty - (item.alreadyDispensedQty || 0)) ? ' (Partial Fulfill)' : ''}
+                            </p>
+                          )}
                         </div>
                         <span className="font-black text-sm text-foreground shrink-0">
                           {formatCurrency(lineTotal)}
@@ -1154,6 +1466,18 @@ export default function PharmacyPosPage() {
                         <span className="font-semibold text-amber-700 dark:text-amber-300">Remaining Balance (Deyn):</span>
                         <span className="font-black text-amber-700 dark:text-amber-300">{formatCurrency(balanceRemaining)}</span>
                       </div>
+                      <div className="flex items-center justify-between text-[10px] pt-1 border-t border-amber-500/20">
+                        <span className="text-muted-foreground">Prior Debt + New = Projected:</span>
+                        <span className={`font-bold ${creditLimitExceeded ? 'text-rose-600' : 'text-foreground'}`}>
+                          {formatCurrency(currentPatientDebt)} + {formatCurrency(balanceRemaining)} = {formatCurrency(projectedDebtBalance)}
+                        </span>
+                      </div>
+                      {patientCreditLimit > 0 && (
+                        <div className={`flex items-center justify-between text-[10px] font-bold ${creditLimitExceeded ? 'text-rose-600' : 'text-emerald-600'}`}>
+                          <span>{creditLimitExceeded ? 'Credit Limit Exceeded!' : 'Credit Limit:'}</span>
+                          <span>{formatCurrency(patientCreditLimit)}</span>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1174,11 +1498,36 @@ export default function PharmacyPosPage() {
                     </div>
                   )}
 
+                  {/* Live Clinical & Pricing Safety Warning Banner */}
+                  {hasCartSafetyWarnings && (
+                    <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 space-y-1.5 text-[11px] text-rose-700 dark:text-rose-300">
+                      <div className="flex items-center gap-1.5 font-black text-rose-700 dark:text-rose-400">
+                        <AlertTriangle size={14} className="shrink-0" />
+                        <span>Safety &amp; Margin Alerts ({cartAllergyWarnings.length + cartInteractionWarnings.length + belowCostWarnings.length})</span>
+                      </div>
+                      {cartAllergyWarnings.map((w, i) => (
+                        <p key={`pos-alg-${i}`}>
+                          <strong>Allergy:</strong> {w.medicineName} vs. {w.allergyTerm}
+                        </p>
+                      ))}
+                      {cartInteractionWarnings.map((w, i) => (
+                        <p key={`pos-int-${i}`}>
+                          <strong>Interaction:</strong> {w.drugA} + {w.drugB} — {w.reason}
+                        </p>
+                      ))}
+                      {belowCostWarnings.map((w, i) => (
+                        <p key={`pos-cost-${i}`}>
+                          <strong>Below Cost:</strong> {w.medicineName} effective price ({formatCurrency(w.effectiveUnitPrice)}) is below unit cost ({formatCurrency(w.unitCost)}).
+                        </p>
+                      ))}
+                    </div>
+                  )}
+
                   {/* Complete Dispensing Button */}
                   <button
                     type="button"
                     disabled={isSubmitting}
-                    onClick={handleDispenseAndCheckout}
+                    onClick={() => handleDispenseAndCheckout(false)}
                     className={`w-full mt-3 py-3 rounded-2xl text-sm font-black text-white transition-colors shadow-lg disabled:opacity-50 flex items-center justify-center gap-2 ${
                       paymentMethod === 'credit'
                         ? 'bg-amber-600 hover:bg-amber-700 shadow-amber-600/20'
@@ -1231,8 +1580,12 @@ export default function PharmacyPosPage() {
                         <span className="font-mono font-bold text-purple-600 dark:text-purple-400">
                           {rx.prescription_number}
                         </span>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] bg-purple-500/15 text-purple-500 font-bold">
-                          Pending
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          rx.status === 'partially_dispensed'
+                            ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                            : 'bg-purple-500/15 text-purple-500'
+                        }`}>
+                          {rx.status === 'partially_dispensed' ? 'Partially Dispensed' : 'Pending'}
                         </span>
                       </div>
                       <p className="font-bold text-sm text-foreground mt-1">{rx.patient_name}</p>
@@ -1265,80 +1618,210 @@ export default function PharmacyPosPage() {
 
       {/* Completed Dispensing Receipt / Print Modal */}
       {completedSale && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="bg-card border border-border rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 animate-in zoom-in-95 duration-200">
-            <div className="text-center space-y-1">
-              <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center mx-auto mb-2">
-                <CheckCircle2 size={24} />
-              </div>
-              <h3 className="font-black text-xl text-foreground">Dispensation Successful!</h3>
-              <p className="text-xs font-mono text-muted-foreground">Invoice #{completedSale.invoice_number}</p>
-            </div>
+        <UnifiedReceiptModal
+          open={Boolean(completedSale)}
+          onClose={() => setCompletedSale(null)}
+          closeLabel="Done"
+          showSuccessBadge={true}
+          title="Dispensation Successful!"
+          sale={{
+            id: completedSale.id,
+            store_id: currentStore?.id,
+            receipt_no: completedSale.invoice_number,
+            patient_name: completedSale.patient_name,
+            dispensed_by: completedSale.dispensed_by,
+            subtotal: Number(completedSale.total_amount ?? 0),
+            discount: Number(completedSale.discount_amount ?? 0),
+            total: Number(completedSale.net_amount ?? completedSale.total_amount ?? 0),
+            paid_amount: Number(completedSale.paid_amount ?? 0),
+            outstanding_amount: Number(completedSale.balance_amount ?? 0),
+            payment_method: completedSale.payment_method || 'Cash',
+            sold_at: completedSale.created_at || new Date().toISOString(),
+            is_pharmacy_sale: true,
+          }}
+          items={(completedSale.items || []).map((it: any, idx: number) => ({
+            id: it.id || `disp-item-${idx}`,
+            item_name: it.medicine_name,
+            unit_name: it.unit_name,
+            quantity: Number(it.quantity || 1),
+            sell_price: Number(it.unit_price ?? (Number(it.total_price || 0) / Math.max(1, Number(it.quantity || 1)))),
+            line_total: Number(it.total_price ?? 0),
+            batch_number: it.batch_number,
+            expiry_date: it.expiry_date,
+          }))}
+          customer={completedSale.patient_name ? { name: completedSale.patient_name } : null}
+          store={currentStore}
+          cashierName={completedSale.dispensed_by}
+          formatCurrency={formatCurrency}
+          paymentMethod={completedSale.payment_method || 'Cash'}
+        />
+      )}
 
-            {/* Thermal Slip Preview */}
-            <div ref={receiptRef} className="p-4 rounded-2xl bg-muted/20 border border-border text-xs font-mono space-y-3">
-              <div className="text-center border-b border-border pb-2 space-y-0.5">
-                <p className="font-black text-sm text-foreground">{currentStore?.store_name || 'Pharmacy Dispensary'}</p>
-                <p className="text-[10px] text-muted-foreground">{currentStore?.location || ''}</p>
-                <p className="text-[10px] text-muted-foreground">Tel: {currentStore?.phone || ''}</p>
+      {/* Clinical Safety Confirmation Modal (Allergy / Drug-Drug Interaction Override) */}
+      {showSafetyConfirmModal && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-card border border-rose-500/40 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                <ShieldAlert size={20} />
               </div>
-
-              <div className="text-[11px] space-y-0.5 border-b border-border pb-2">
-                <p><span className="text-muted-foreground">Patient:</span> <b>{completedSale.patient_name}</b></p>
-                <p><span className="text-muted-foreground">Date:</span> {new Date().toLocaleString()}</p>
-                <p><span className="text-muted-foreground">Dispensed By:</span> {completedSale.dispensed_by}</p>
-              </div>
-
-              <div className="space-y-1.5 border-b border-border pb-2">
-                {completedSale.items.map((it: any, idx: number) => (
-                  <div key={idx} className="flex justify-between items-start text-[11px]">
-                    <div>
-                      <p className="font-bold text-foreground">{it.medicine_name}</p>
-                      <p className="text-[10px] text-muted-foreground">
-                        {it.quantity} {it.unit_name} &bull; Lot: {it.batch_number} {it.expiry_date ? `(Exp: ${it.expiry_date})` : ''}
-                      </p>
-                    </div>
-                    <span className="font-bold">{formatCurrency(it.total_price)}</span>
-                  </div>
-                ))}
-              </div>
-
-              <div className="space-y-1 text-[11px] pt-1">
-                <div className="flex justify-between"><span>Subtotal:</span><span>{formatCurrency(completedSale.total_amount)}</span></div>
-                {completedSale.discount_amount > 0 && (
-                  <div className="flex justify-between text-rose-500"><span>Discount:</span><span>-{formatCurrency(completedSale.discount_amount)}</span></div>
-                )}
-                <div className="flex justify-between font-bold text-foreground">
-                  <span>Net Total:</span><span>{formatCurrency(completedSale.net_amount ?? completedSale.total_amount)}</span>
-                </div>
-                <div className="flex justify-between font-black text-xs text-foreground pt-1 border-t border-border">
-                  <span>Total Paid:</span><span>{formatCurrency(completedSale.paid_amount)}</span>
-                </div>
-                {Number(completedSale.balance_amount) > 0 && (
-                  <div className="flex justify-between font-bold text-amber-600 dark:text-amber-400">
-                    <span>Credit Balance (Deyn):</span><span>{formatCurrency(completedSale.balance_amount)}</span>
-                  </div>
-                )}
+              <div>
+                <h3 className="text-base font-black text-foreground">Clinical Safety Warning</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Review the detected allergy or drug-drug interaction risks before dispensing.
+                </p>
               </div>
             </div>
 
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="flex-1 py-2.5 rounded-xl text-xs font-bold border border-border bg-muted hover:bg-muted/80 text-foreground flex items-center justify-center gap-1.5"
-              >
-                <Printer size={15} />
-                <span>Print Dispensing Slip</span>
-              </button>
+            <div className="space-y-2 max-h-60 overflow-y-auto text-xs">
+              {cartAllergyWarnings.map((w, i) => (
+                <div key={`modal-alg-${i}`} className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300">
+                  <p className="font-black uppercase text-[10px] text-rose-600 dark:text-rose-400">Patient Allergy Conflict</p>
+                  <p className="font-bold mt-0.5">{w.medicineName} (Allergic to: {w.allergyTerm})</p>
+                  <p className="mt-0.5 opacity-90">{w.reason}</p>
+                </div>
+              ))}
+              {cartInteractionWarnings.map((w, i) => (
+                <div key={`modal-int-${i}`} className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300">
+                  <p className="font-black uppercase text-[10px] text-amber-600 dark:text-amber-400">
+                    Drug-Drug Interaction ({w.severity})
+                  </p>
+                  <p className="font-bold mt-0.5">{w.drugA} + {w.drugB}</p>
+                  <p className="mt-0.5 opacity-90">{w.reason}</p>
+                </div>
+              ))}
+              {belowCostWarnings.map((w, i) => (
+                <div key={`modal-cost-${i}`} className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300">
+                  <p className="font-black uppercase text-[10px] text-amber-600 dark:text-amber-400">
+                    Below Cost Protection Warning
+                  </p>
+                  <p className="font-bold mt-0.5">{w.medicineName}</p>
+                  <p className="mt-0.5 opacity-90">
+                    Effective selling price ({formatCurrency(w.effectiveUnitPrice)}) is below cost ({formatCurrency(w.unitCost)}).
+                  </p>
+                </div>
+              ))}
+              {creditLimitExceeded && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300">
+                  <p className="font-black uppercase text-[10px] text-rose-600 dark:text-rose-400">
+                    Credit Limit Exceeded
+                  </p>
+                  <p className="font-bold mt-0.5">{selectedPerson?.name}</p>
+                  <p className="mt-0.5 opacity-90">
+                    Projected balance ({formatCurrency(projectedDebtBalance)}) exceeds configured credit limit ({formatCurrency(patientCreditLimit)}).
+                  </p>
+                </div>
+              )}
+            </div>
 
+            <div className="flex gap-2 pt-2 border-t border-border">
               <button
                 type="button"
-                onClick={() => setCompletedSale(null)}
-                className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-primary text-primary-foreground hover:opacity-90"
+                onClick={() => setShowSafetyConfirmModal(false)}
+                className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-muted text-foreground hover:bg-muted/80"
               >
-                Done
+                Cancel &amp; Review Cart
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSafetyConfirmModal(false);
+                  handleDispenseAndCheckout(true);
+                }}
+                className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 shadow-md"
+              >
+                Confirm &amp; Dispense
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {currentStore?.id && (
+        <PharmacyReturnModal
+          open={showReturnModal}
+          onClose={() => setShowReturnModal(false)}
+          storeId={currentStore.id}
+          medicines={medicines}
+          units={units}
+          batches={batches}
+          paymentAccounts={paymentAccounts}
+          formatCurrency={formatCurrency}
+          onSuccess={() => {
+            loadData();
+            try { refreshData(); } catch {}
+          }}
+        />
+      )}
+
+      {/* Patient Clinical Profile & Refill History Drawer */}
+      {showPatientDrawer && selectedPerson && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex justify-end animate-in fade-in duration-150">
+          <div className="bg-card border-l border-border w-full max-w-md h-full shadow-2xl flex flex-col">
+            <div className="px-5 py-4 border-b border-border bg-muted/20 flex items-center justify-between">
+              <div>
+                <h3 className="font-black text-base text-foreground">{selectedPerson.name}</h3>
+                <p className="text-xs text-muted-foreground">
+                  {selectedPerson.phone || 'No phone'}
+                  {selectedPatientRecord?.patient_code ? ` • ID: ${selectedPatientRecord.patient_code}` : ''}
+                </p>
+              </div>
+              <button type="button" onClick={() => setShowPatientDrawer(false)} className="p-1.5 rounded-full hover:bg-muted">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto p-5 space-y-4 text-xs flex-1">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="p-3 rounded-xl bg-muted/20 border border-border">
+                  <p className="text-[10px] font-bold uppercase text-muted-foreground">Current Credit Balance</p>
+                  <p className={`text-sm font-black mt-0.5 ${currentPatientDebt > 0 ? 'text-amber-600' : 'text-foreground'}`}>
+                    {formatCurrency(currentPatientDebt)}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-muted/20 border border-border">
+                  <p className="text-[10px] font-bold uppercase text-muted-foreground">Credit Limit</p>
+                  <p className="text-sm font-black text-foreground mt-0.5">
+                    {patientCreditLimit > 0 ? formatCurrency(patientCreditLimit) : 'Unlimited'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25">
+                <p className="text-[10px] font-bold uppercase text-rose-600">Recorded Allergies</p>
+                <p className="font-bold text-foreground mt-0.5">
+                  {selectedPatientRecord?.allergies || 'No known allergies recorded'}
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Recent Dispensing &amp; Refill History</p>
+                {(() => {
+                  const ptSales = (pharmacySales || [])
+                    .filter((s: any) =>
+                      (selectedPerson.patientId && s.patient_id === selectedPerson.patientId) ||
+                      s.patient_name?.toLowerCase() === selectedPerson.name.toLowerCase()
+                    )
+                    .slice(0, 10);
+                  if (ptSales.length === 0) {
+                    return <p className="text-muted-foreground italic">No prior dispensing visits recorded.</p>;
+                  }
+                  return ptSales.map((s: any) => {
+                    const sItems = (pharmacySaleItems || []).filter((si: any) => si.pharmacy_sale_id === s.id);
+                    return (
+                      <div key={s.id} className="p-3 rounded-xl border border-border bg-background space-y-1">
+                        <div className="flex justify-between font-bold">
+                          <span className="font-mono text-primary">{s.invoice_number}</span>
+                          <span>{new Date(s.created_at).toLocaleDateString()}</span>
+                        </div>
+                        <p className="text-muted-foreground">
+                          {sItems.map((si: any) => `${si.medicine_name} (${si.quantity} ${si.unit_name})`).join(', ') || 'Dispensed order'}
+                        </p>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
             </div>
           </div>
         </div>

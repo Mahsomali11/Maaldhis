@@ -4,7 +4,8 @@ import {
   Users, ArrowLeftRight, Clock, Truck, UserCog, FileText, ShoppingCart,
   Settings, BookOpen, HelpCircle, Store, LogOut, ChevronDown, Check, Plus, Lock, User, Wallet,
   ChevronsUpDown, ShieldCheck, LayoutDashboard, Database, Smartphone, DollarSign, Layers,
-  Stethoscope, Calendar, HeartPulse, UserCheck, Pill, Briefcase, Scale, Landmark
+  Stethoscope, Calendar, HeartPulse, UserCheck, Pill, Briefcase, Scale, Landmark,
+  ClipboardCheck, ShieldAlert, Trash2, CalendarCheck
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { useAdmin } from '@/context/AdminContext';
@@ -77,6 +78,11 @@ const pharmacyMainNav = [
   { label: 'Dispensary POS', icon: ShoppingCart, path: '/pharmacy/pos' },
   { label: 'Drug Catalog', icon: Pill, path: '/pharmacy/medicines' },
   { label: 'Batches & Expiry', icon: Layers, path: '/pharmacy/batches' },
+  { label: 'Stock Reconciliation', icon: ClipboardCheck, path: '/pharmacy/stock-reconciliation' },
+  { label: 'Controlled / High-Alert Log', icon: ShieldAlert, path: '/pharmacy/controlled-log' },
+  { label: 'Batch / Location Transfer', icon: ArrowLeftRight, path: '/pharmacy/batch-transfers' },
+  { label: 'Write-Off Log', icon: Trash2, path: '/pharmacy/write-offs' },
+  { label: 'End-of-Day Shift Close', icon: CalendarCheck, path: '/pharmacy/shift-close' },
 ];
 
 const pharmacyModuleNav = [

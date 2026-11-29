@@ -6,6 +6,7 @@ export interface PharmacyUnit {
   is_base_unit: boolean;
   multiplier_to_base: number;
   price: number;
+  credit_price?: number | null;
   cost_price?: number | null;
   barcode?: string | null;
   is_default_selling: boolean;
@@ -24,6 +25,7 @@ export interface PharmacyBatch {
   cost_per_base_unit: number;
   supplier_name?: string | null;
   supplier_id?: string | null;
+  location_bin?: string | null;
   status: 'active' | 'quarantined' | 'depleted' | 'expired';
   notes?: string | null;
   created_at?: string;
@@ -42,6 +44,8 @@ export interface PharmacyMedicine {
   strength?: string | null;    // 500mg, 250mg/5ml, 10mg
   manufacturer?: string | null;
   requires_prescription: boolean;
+  is_controlled?: boolean;
+  is_high_alert?: boolean;
   reorder_level: number;
   storage_conditions?: string | null;
   description?: string | null;
@@ -62,6 +66,7 @@ export interface PrescriptionItem {
   frequency?: string | null;   // TDS (3x daily), BD (2x daily), etc.
   duration?: string | null;    // 5 days
   quantity: number;
+  dispensed_quantity?: number;
   unit_name: string;
   instructions?: string | null;
   is_dispensed: boolean;

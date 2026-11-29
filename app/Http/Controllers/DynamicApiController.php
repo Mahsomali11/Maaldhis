@@ -558,6 +558,12 @@ class DynamicApiController extends Controller
             if (!empty($body['reference'])) {
                 $paymentQuery->where('reference', $body['reference']);
             }
+            if (!empty($body['payment_account_id'])) {
+                $paymentQuery->where('payment_account_id', $body['payment_account_id']);
+            }
+            if (!empty($body['method'])) {
+                $paymentQuery->where('method', $body['method']);
+            }
             $recentPayment = $paymentQuery->first();
             if ($recentPayment) {
                 \Illuminate\Support\Facades\Log::info("DynamicAPI Deduplicated duplicate payment insert for store: {$body['store_id']}");
@@ -663,6 +669,15 @@ class DynamicApiController extends Controller
                 $count = \App\Models\Item::where('store_id', $resolvedStoreId)->count();
                 $body['item_code'] = '#' . str_pad((string) ($count + 1), 3, '0', STR_PAD_LEFT);
             }
+        } elseif ($table === 'suppliers') {
+            if (array_key_exists('phone', $body) && trim((string) ($body['phone'] ?? '')) !== '') {
+                $rawPhone = trim((string) $body['phone']);
+                if (!ValidationHelper::isValidPhone($rawPhone)) {
+                    $msg = 'Phone number must contain only digits (7–15 digits, optional leading +).';
+                    return response()->json(['error' => $msg, 'message' => $msg], 422);
+                }
+                $body['phone'] = ValidationHelper::normalizePhone($rawPhone);
+            }
         } elseif ($table === 'staff_accounts') {
             if (array_key_exists('email', $body)) {
                 $normalizedEmail = ValidationHelper::normalizeEmail((string) ($body['email'] ?? ''));
@@ -723,6 +738,18 @@ class DynamicApiController extends Controller
                 $body['business_type'] = $resolvedModel['slug'] ?? 'standard_retail';
                 if ($body['business_type'] === 'pharmacy' || !empty($resolvedModel['has_pharmacy_module'])) {
                     $body['has_pharmacy_module'] = true;
+                }
+            }
+        } elseif ($table === 'pharmacy_sale_items') {
+            if (!empty($body['batch_id'])) {
+                $batch = \App\Models\PharmacyBatch::find($body['batch_id']);
+                if ($batch) {
+                    $isExpiredDate = !empty($batch->expiry_date)
+                        && \Carbon\Carbon::parse($batch->expiry_date)->startOfDay()->lte(now()->startOfDay());
+                    if ($batch->status === 'expired' || $batch->status === 'quarantined' || $isExpiredDate) {
+                        $msg = "Expired or quarantined batch ({$batch->batch_number}) cannot be sold.";
+                        return response()->json(['error' => $msg, 'message' => $msg], 422);
+                    }
                 }
             }
         } elseif ($table === 'pharmacy_sales') {
@@ -858,6 +885,15 @@ class DynamicApiController extends Controller
                     'error' => 'Item name is required.',
                     'message' => 'Item name is required.',
                 ], 422);
+            }
+        } elseif ($table === 'suppliers') {
+            if (array_key_exists('phone', $body) && trim((string) ($body['phone'] ?? '')) !== '') {
+                $rawPhone = trim((string) $body['phone']);
+                if (!ValidationHelper::isValidPhone($rawPhone)) {
+                    $msg = 'Phone number must contain only digits (7–15 digits, optional leading +).';
+                    return response()->json(['error' => $msg, 'message' => $msg], 422);
+                }
+                $body['phone'] = ValidationHelper::normalizePhone($rawPhone);
             }
         } elseif ($table === 'staff_accounts') {
             if (array_key_exists('email', $body)) {

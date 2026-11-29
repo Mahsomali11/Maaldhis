@@ -1,0 +1,2 @@
+function i(t){if(t==null)return'""';const e=String(t);return`"${(!/^-?\d+(\.\d+)?$/.test(e.trim())&&/^[=+\-@\t\r]/.test(e)?`'${e}`:e).replace(/"/g,'""')}"`}function d(t,e){const o=t.map(i).join(","),c=e.map(s=>s.map(i).join(","));return[o,...c].join(`
+`)}function a(t,e,o){const c="\uFEFF"+d(e,o),s=new Blob([c],{type:"text/csv;charset=utf-8;"}),r=URL.createObjectURL(s),n=document.createElement("a");n.href=r,n.download=t.endsWith(".csv")?t:`${t}.csv`,document.body.appendChild(n),n.click(),document.body.removeChild(n),setTimeout(()=>URL.revokeObjectURL(r),1e3)}export{a as d};
