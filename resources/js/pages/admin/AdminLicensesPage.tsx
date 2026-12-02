@@ -4,13 +4,14 @@ import { api as apiClient } from '@/api';
 import { useAdmin } from '@/context/AdminContext';
 import { toast } from 'sonner';
 import {
-  Plus, Search, RefreshCw, Users, Store, Trash2, History,
+  Plus, Search, RefreshCw, Users, Store, Trash2, History, FileText,
   CreditCard, AlertTriangle, CheckCircle2, Clock, TrendingUp, Calendar, X, DollarSign
 } from 'lucide-react';
 import { format, addDays, addMonths, addYears, differenceInDays } from 'date-fns';
 import { SearchableSelect } from '@/components/ui/searchable-select';
 import { adminFetch } from '@/lib/adminApi';
 import { resolveBusinessModelMeta, useBusinessModels } from '@/hooks/useBusinessModels';
+import LicenseStatementModal from '@/components/admin/LicenseStatementModal';
 
 type BillingStatus = 'paid' | 'credit' | 'warning_extend';
 
@@ -109,6 +110,7 @@ export default function AdminLicensesPage() {
   const [showChangePlan, setShowChangePlan] = useState<any>(null);
   const [showDetail, setShowDetail] = useState<any>(null);
   const [showHistory, setShowHistory] = useState<any>(null);
+  const [statementLicenseId, setStatementLicenseId] = useState<string | null>(null);
   const [historyData, setHistoryData] = useState<{ summary: LicenseAuditSummary; events: LicenseAuditEvent[] } | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyFilter, setHistoryFilter] = useState<'all' | 'extension' | 'payment' | 'upgrade'>('all');
@@ -642,6 +644,9 @@ export default function AdminLicensesPage() {
                       <button onClick={() => openExtendModal(lic)} className="text-xs px-2 py-1 rounded bg-blue-500/10 text-blue-400 hover:bg-blue-500/20">Extend</button>
                       <button onClick={() => openHistoryModal(lic)} className="text-xs px-2 py-1 rounded bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 flex items-center gap-1">
                         <History size={11} /> History
+                      </button>
+                      <button onClick={() => setStatementLicenseId(lic.id)} className="text-xs px-2 py-1 rounded bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 flex items-center gap-1">
+                        <FileText size={11} /> Statement
                       </button>
                       <button onClick={() => updateStatus(lic.id, 'cancelled')} className="text-xs px-2 py-1 rounded bg-red-500/10 text-red-400 hover:bg-red-500/20">Cancel</button>
                       {isSuperOwner && (
@@ -1297,6 +1302,13 @@ export default function AdminLicensesPage() {
               </button>
               <button
                 type="button"
+                onClick={() => setStatementLicenseId(showHistory.id)}
+                className="flex-1 py-2.5 rounded-lg bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 font-semibold text-sm transition-colors flex items-center justify-center gap-1.5"
+              >
+                <FileText size={14} /> View Statement
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowHistory(null)}
                 className="flex-1 py-2.5 rounded-lg bg-muted text-foreground hover:bg-accent text-sm transition-colors"
               >
@@ -1306,6 +1318,11 @@ export default function AdminLicensesPage() {
           </div>
         </div>
       )}
+
+      <LicenseStatementModal
+        licenseId={statementLicenseId}
+        onClose={() => setStatementLicenseId(null)}
+      />
     </div>
   );
 }

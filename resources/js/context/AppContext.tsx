@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useCallback, useEffect, Rea
 import { router } from '@inertiajs/react';
 import { toast } from 'sonner';
 import { filterCartForStore, loadStoreCart, saveStoreCart, clearAllStoreCarts } from '@/lib/pos-cart-isolation';
-import { api as apiClient, isAuthGuestPath } from '@/api';
+import { api as apiClient, csrfFetch, isAuthGuestPath } from '@/api';
 import { normalizeEmail } from '@/lib/validation';
 import { extractPharmacyInvoiceNumber } from '@/lib/accounting';
 import type { User as SupabaseUser, Session } from '@/api';
@@ -251,9 +251,10 @@ function getInitialInertiaContext(): {
     const stores: Store[] = hasInitialStores ? (rawStores as any[]).map(normalizeStore) : [];
     const serverActiveStoreId = parsed?.props?.activeStore?.id || null;
     const savedStoreId = typeof localStorage !== 'undefined' ? localStorage.getItem('currentStoreId') : null;
+    const lastUserStoreId = typeof localStorage !== 'undefined' ? localStorage.getItem(`lastActiveStoreId:${user.id}`) : null;
     const preferredStoreId = (user.role !== 'owner' && user.assigned_store_id)
       ? user.assigned_store_id
-      : (serverActiveStoreId || savedStoreId);
+      : (savedStoreId || serverActiveStoreId || lastUserStoreId);
     const currentStore = stores.find(s => s.id === preferredStoreId) || stores.find(s => s.id === savedStoreId) || stores[0] || null;
     if (typeof localStorage !== 'undefined') {
       try {
@@ -499,7 +500,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       const savedStoreId = localStorage.getItem('currentStoreId');
       const serverActiveStoreId = readInitialInertiaPageData()?.props?.activeStore?.id || null;
-      const preferredStoreId = (role !== 'owner' && assignedStoreId) ? assignedStoreId : (serverActiveStoreId || savedStoreId);
+      const lastUserStoreId = localStorage.getItem(`lastActiveStoreId:${userId}`);
+      const preferredStoreId = (role !== 'owner' && assignedStoreId) ? assignedStoreId : (savedStoreId || serverActiveStoreId || lastUserStoreId);
       const currentStore = storeList.find(s => s.id === preferredStoreId) || storeList.find(s => s.id === savedStoreId) || storeList[0] || null;
       if (currentStore) {
         localStorage.setItem('currentStoreId', currentStore.id);
@@ -653,6 +655,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     if (typeof localStorage !== 'undefined') {
       try {
+        const uid = state.session?.user?.id;
+        if (uid && state.currentStore?.id) {
+          localStorage.setItem(`lastActiveStoreId:${uid}`, state.currentStore.id);
+        }
         localStorage.removeItem('currentStoreId');
         localStorage.removeItem('cached_stores');
         localStorage.removeItem('cached_auth_user');
@@ -690,9 +696,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setCurrentStore = useCallback(async (store: Store) => {
     const normalized = normalizeStore(store);
     localStorage.setItem('currentStoreId', normalized.id);
+    const uid = state.session?.user?.id;
+    if (uid) {
+      try {
+        localStorage.setItem(`lastActiveStoreId:${uid}`, normalized.id);
+      } catch (_) {}
+    }
     try {
       document.cookie = `active_store_id=${normalized.id}; path=/; max-age=31536000; SameSite=Lax`;
     } catch (_) {}
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      csrfFetch('/api/user/active-store', {
+        method: 'POST',
+        body: JSON.stringify({ store_id: normalized.id }),
+      }).catch(() => {});
+    }
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
       try {
         navigator.serviceWorker.controller.postMessage({
@@ -720,7 +738,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
     });
     loadStoreData(normalized.id);
-  }, [loadStoreData]);
+  }, [loadStoreData, state.session?.user?.id]);
 
   const addItem = useCallback(async (item: Omit<Item, 'id' | 'created_at'>) => {
     const { data, error } = await apiClient.from('items').insert(item as any).select().single();

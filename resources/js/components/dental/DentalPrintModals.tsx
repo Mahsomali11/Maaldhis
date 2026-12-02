@@ -8,6 +8,8 @@ import type {
   DentalLabOrder,
   DentalConsent,
   TreatmentLineItem,
+  Appointment,
+  DentalTreatmentPlan,
 } from '@/types';
 
 interface BasePrintProps {
@@ -675,6 +677,521 @@ export const PrintablePatientStatementModal: React.FC<
 
         <ClinicFooter store={store} />
         <ModalActions onClose={onClose} label="Print Statement" />
+      </div>
+    </div>
+  );
+};
+
+/**
+ * 7. International-Standard Clinical Patient File (Dossier) Print Modal
+ */
+export const PrintablePatientFileModal: React.FC<
+  BasePrintProps & {
+    chartEntries?: DentalChartEntry[];
+    treatmentPlans?: DentalTreatmentPlan[];
+    appointments?: Appointment[];
+    treatments?: DentalTreatment[];
+    prescriptions?: any[];
+    labOrders?: DentalLabOrder[];
+    consents?: DentalConsent[];
+    recallDate?: string | null;
+  }
+> = ({
+  store,
+  patient,
+  chartEntries = [],
+  treatmentPlans = [],
+  appointments = [],
+  treatments = [],
+  prescriptions = [],
+  labOrders = [],
+  consents = [],
+  recallDate,
+  onClose,
+  formatCurrency,
+}) => {
+  if (!patient) return null;
+
+  const clinicName = store?.store_name || (store as any)?.name || 'Dental Clinic';
+  const printTimestamp = new Date().toISOString().replace('T', ' ').substring(0, 16);
+  const regDate = patient.created_at ? String(patient.created_at).split('T')[0] : '—';
+  const effectiveRecall = recallDate || (patient.next_recall_date ? String(patient.next_recall_date).split('T')[0] : null);
+
+  const notedTeeth = chartEntries.filter(
+    (c) => (c.condition && c.condition.toLowerCase() !== 'healthy') || (c.notes && c.notes.trim() !== '')
+  );
+
+  const totalInvoiced = treatments.reduce((s, t) => s + Number(t.total || 0), 0);
+  const totalPaid = treatments.reduce((s, t) => s + Number(t.paid_amount || 0), 0);
+  const totalRemaining = Math.max(0, totalInvoiced - totalPaid);
+
+  const escapeHtml = (val: unknown) =>
+    String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const handlePrintA4 = () => {
+    const printWin = window.open('', '_blank', 'width=960,height=800');
+    if (!printWin) {
+      window.print();
+      return;
+    }
+
+    const teethRows = notedTeeth.length === 0
+      ? '<tr><td colspan="4" class="empty">No abnormal tooth findings or clinical tooth notes recorded.</td></tr>'
+      : notedTeeth.map((t) => `
+          <tr>
+            <td class="mono bold">Tooth #${escapeHtml(t.tooth_number)}</td>
+            <td class="bold">${escapeHtml(t.condition || '—')}</td>
+            <td>${escapeHtml(t.surface || '—')}</td>
+            <td>${escapeHtml(t.notes || '—')}</td>
+          </tr>
+        `).join('');
+
+    const planRows = treatmentPlans.length === 0
+      ? '<tr><td colspan="4" class="empty">No active treatment plans recorded.</td></tr>'
+      : treatmentPlans.map((p: any) => `
+          <tr>
+            <td class="bold">${escapeHtml(p.title || p.name || 'Treatment Plan')}</td>
+            <td>${escapeHtml(p.phase || p.status || 'Active')}</td>
+            <td class="right mono">${formatCurrency(Number(p.estimated_cost || p.total_cost || 0))}</td>
+            <td>${escapeHtml(p.notes || p.description || '—')}</td>
+          </tr>
+        `).join('');
+
+    const apptRows = appointments.length === 0
+      ? '<tr><td colspan="4" class="empty">No appointments recorded.</td></tr>'
+      : appointments.slice(0, 12).map((a: any) => `
+          <tr>
+            <td class="mono">${escapeHtml(String(a.appointment_date || a.scheduled_at || '').replace('T', ' ').substring(0, 16))}</td>
+            <td>${escapeHtml(a.doctor_name || a.dentist_name || '—')}${a.chair_name ? ` · ${escapeHtml(a.chair_name)}` : ''}</td>
+            <td>${escapeHtml(a.reason || a.notes || a.visit_type || 'Clinical Visit')}</td>
+            <td class="upper bold">${escapeHtml(a.status || 'scheduled')}</td>
+          </tr>
+        `).join('');
+
+    const procRows = treatments.length === 0
+      ? '<tr><td colspan="6" class="empty">No procedures or clinical invoices recorded.</td></tr>'
+      : treatments.slice(0, 15).map((tr) => {
+          const lines = parseLines(tr.treatment_items || tr.items);
+          const desc = lines.length > 0
+            ? lines.map((l) => `${l.name} (x${l.qty})`).join(', ')
+            : (tr.diagnosis || tr.notes || 'Clinical Procedure');
+          return `
+            <tr>
+              <td class="mono">${escapeHtml(String(tr.treated_at || tr.created_at || '').split('T')[0])}</td>
+              <td class="mono bold">${escapeHtml(tr.invoice_no || '—')}</td>
+              <td>${escapeHtml(desc)}</td>
+              <td class="upper">${escapeHtml(tr.status || 'completed')}</td>
+              <td class="right mono">${formatCurrency(Number(tr.total || 0))}</td>
+              <td class="right mono bold">${formatCurrency(Number(tr.balance_amount ?? Math.max(0, Number(tr.total || 0) - Number(tr.paid_amount || 0))))}</td>
+            </tr>
+          `;
+        }).join('');
+
+    const rxRows = prescriptions.length === 0
+      ? '<tr><td colspan="3" class="empty">No prescriptions recorded.</td></tr>'
+      : prescriptions.slice(0, 10).map((rx: any) => `
+          <tr>
+            <td class="mono">${escapeHtml(String(rx.created_at || rx.prescribed_at || '').split('T')[0])}</td>
+            <td class="bold">${escapeHtml(rx.rx_number || rx.invoice_no || 'Rx')}</td>
+            <td>${escapeHtml(rx.notes || rx.diagnosis || 'Clinical Prescription')} (${escapeHtml(rx.status || 'issued')})</td>
+          </tr>
+        `).join('');
+
+    const labRows = labOrders.length === 0
+      ? '<tr><td colspan="3" class="empty">No lab orders recorded.</td></tr>'
+      : labOrders.slice(0, 10).map((lo: any) => `
+          <tr>
+            <td class="bold">${escapeHtml(lo.work_type || lo.item_name || 'Lab Case')}</td>
+            <td>${escapeHtml(lo.lab_name || '—')} ${lo.shade ? `(Shade: ${escapeHtml(lo.shade)})` : ''}</td>
+            <td class="upper bold">${escapeHtml(lo.status || 'pending')}</td>
+          </tr>
+        `).join('');
+
+    const consentRows = consents.length === 0
+      ? '<tr><td colspan="3" class="empty">No informed consents recorded.</td></tr>'
+      : consents.slice(0, 10).map((c: any) => `
+          <tr>
+            <td class="bold">${escapeHtml(c.title || c.procedure_name || 'Informed Consent')}</td>
+            <td class="mono">${escapeHtml(String(c.signed_at || c.created_at || '').split('T')[0])}</td>
+            <td class="upper bold">${escapeHtml(c.status || (c.signed_at ? 'signed' : 'pending'))}</td>
+          </tr>
+        `).join('');
+
+    printWin.document.write(`
+      <!doctype html>
+      <html>
+        <head>
+          <title>Clinical Patient File - ${escapeHtml(patient.full_name)}</title>
+          <style>
+            @page { size: A4; margin: 12mm; }
+            * { box-sizing: border-box; }
+            body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; font-size: 11px; line-height: 1.4; background: #fff; }
+            .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 12px; }
+            .clinic-name { font-size: 18px; font-weight: 800; text-transform: uppercase; margin: 0; }
+            .clinic-sub { color: #475569; font-size: 10.5px; margin-top: 2px; }
+            .doc-badge { font-size: 11px; font-weight: 800; color: #0e7490; text-transform: uppercase; letter-spacing: 0.06em; }
+            .mono { font-family: monospace; }
+            .bold { font-weight: 700; }
+            .upper { text-transform: uppercase; }
+            .right { text-align: right; }
+            .demo-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; margin-bottom: 10px; }
+            .demo-label { font-size: 9px; text-transform: uppercase; color: #64748b; font-weight: 700; }
+            .demo-val { font-size: 11px; font-weight: 700; margin-top: 1px; }
+            .alert-box { border: 1.5px solid #e11d48; background: #fff1f2; color: #881337; border-radius: 6px; padding: 8px 10px; margin-bottom: 12px; }
+            .alert-ok { border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; border-radius: 6px; padding: 7px 10px; margin-bottom: 12px; }
+            h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: #1e293b; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; margin: 12px 0 6px; page-break-after: avoid; }
+            table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
+            th, td { border: 1px solid #e2e8f0; padding: 5px 7px; text-align: left; vertical-align: top; }
+            th { background: #f1f5f9; font-size: 9.5px; text-transform: uppercase; color: #475569; }
+            tr { break-inside: avoid; }
+            .empty { text-align: center; color: #64748b; padding: 8px; font-style: italic; }
+            .fin-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 10px 0 14px; break-inside: avoid; }
+            .fin-card { border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 10px; background: #f8fafc; }
+            .sign-row { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 22px; padding-top: 12px; border-top: 1px solid #cbd5e1; break-inside: avoid; }
+            .sign-line { border-bottom: 1px solid #475569; width: 190px; height: 28px; margin-bottom: 4px; }
+            .stamp-box { border: 1px dashed #94a3b8; width: 160px; height: 48px; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 9.5px; color: #64748b; text-transform: uppercase; }
+            .footer { margin-top: 14px; padding-top: 8px; border-top: 1px dashed #cbd5e1; text-align: center; font-size: 10px; color: #64748b; font-weight: 600; }
+          </style>
+        </head>
+        <body>
+          <div class="header">
+            <div>
+              <h1 class="clinic-name">${escapeHtml(clinicName)}</h1>
+              <div class="clinic-sub">${escapeHtml(store?.location || 'Dental & Clinical Care Center')}</div>
+              <div class="clinic-sub">Tel: ${escapeHtml(store?.phone || '—')}</div>
+            </div>
+            <div class="right">
+              <div class="doc-badge">CLINICAL PATIENT FILE</div>
+              <div class="mono bold" style="font-size:12px;margin-top:2px;">${escapeHtml(patient.patient_code || 'PT-RECORD')}</div>
+              <div class="clinic-sub">Printed: ${escapeHtml(printTimestamp)}</div>
+            </div>
+          </div>
+
+          <div class="demo-grid">
+            <div><div class="demo-label">Patient Full Name</div><div class="demo-val">${escapeHtml(patient.full_name)}</div></div>
+            <div><div class="demo-label">Patient ID</div><div class="demo-val mono">${escapeHtml(patient.patient_code || '—')}</div></div>
+            <div><div class="demo-label">Age / Gender</div><div class="demo-val">${escapeHtml(patient.age != null ? `${patient.age} yrs` : '—')} · ${escapeHtml(patient.gender || '—')}</div></div>
+            <div><div class="demo-label">Blood Group</div><div class="demo-val">${escapeHtml(patient.blood_group || '—')}</div></div>
+            <div><div class="demo-label">Phone</div><div class="demo-val">${escapeHtml(patient.phone || '—')}</div></div>
+            <div><div class="demo-label">Email</div><div class="demo-val">${escapeHtml(patient.email || '—')}</div></div>
+            <div><div class="demo-label">Registration Date</div><div class="demo-val mono">${escapeHtml(regDate)}</div></div>
+            <div><div class="demo-label">Next Recall Date</div><div class="demo-val mono">${escapeHtml(effectiveRecall || 'Not Scheduled')}</div></div>
+            <div style="grid-column: span 4;"><div class="demo-label">Address</div><div class="demo-val">${escapeHtml(patient.address || '—')}</div></div>
+          </div>
+
+          ${
+            patient.allergies || patient.medical_history || patient.dental_history
+              ? `<div class="alert-box">
+                  ${patient.allergies ? `<div><strong>ALLERGY ALERT:</strong> ${escapeHtml(patient.allergies)}</div>` : ''}
+                  ${patient.medical_history ? `<div><strong>Medical History:</strong> ${escapeHtml(patient.medical_history)}</div>` : ''}
+                  ${patient.dental_history ? `<div><strong>Dental History:</strong> ${escapeHtml(patient.dental_history)}</div>` : ''}
+                </div>`
+              : `<div class="alert-ok"><strong>Medical / Allergy Alert:</strong> No known allergies or systemic alerts recorded.</div>`
+          }
+
+          <h3>Dental Chart &amp; Tooth History Notes</h3>
+          <table>
+            <thead><tr><th>Tooth</th><th>Condition / Status</th><th>Surface</th><th>Clinical Notes</th></tr></thead>
+            <tbody>${teethRows}</tbody>
+          </table>
+
+          <h3>Active Treatment Plans</h3>
+          <table>
+            <thead><tr><th>Plan Title</th><th>Phase / Status</th><th class="right">Estimated Cost</th><th>Notes</th></tr></thead>
+            <tbody>${planRows}</tbody>
+          </table>
+
+          <h3>Appointments History</h3>
+          <table>
+            <thead><tr><th>Date &amp; Time</th><th>Clinician / Chair</th><th>Reason / Visit</th><th>Status</th></tr></thead>
+            <tbody>${apptRows}</tbody>
+          </table>
+
+          <h3>Procedures &amp; Clinical Billing History</h3>
+          <table>
+            <thead><tr><th>Date</th><th>Invoice #</th><th>Procedures / Diagnosis</th><th>Status</th><th class="right">Total</th><th class="right">Due</th></tr></thead>
+            <tbody>${procRows}</tbody>
+          </table>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div>
+              <h3>Prescriptions</h3>
+              <table>
+                <thead><tr><th>Date</th><th>Ref</th><th>Details</th></tr></thead>
+                <tbody>${rxRows}</tbody>
+              </table>
+            </div>
+            <div>
+              <h3>Lab Orders</h3>
+              <table>
+                <thead><tr><th>Work</th><th>Lab / Shade</th><th>Status</th></tr></thead>
+                <tbody>${labRows}</tbody>
+              </table>
+            </div>
+          </div>
+
+          <h3>Informed Consents</h3>
+          <table>
+            <thead><tr><th>Consent Title</th><th>Date</th><th>Status</th></tr></thead>
+            <tbody>${consentRows}</tbody>
+          </table>
+
+          <h3>Financial Summary</h3>
+          <div class="fin-grid">
+            <div class="fin-card"><div class="demo-label">Total Invoiced</div><div class="demo-val" style="font-size:14px;">${escapeHtml(formatCurrency(totalInvoiced))}</div></div>
+            <div class="fin-card"><div class="demo-label">Total Paid</div><div class="demo-val" style="font-size:14px;color:#059669;">${escapeHtml(formatCurrency(totalPaid))}</div></div>
+            <div class="fin-card"><div class="demo-label">Remaining Due</div><div class="demo-val" style="font-size:14px;color:${totalRemaining > 0 ? '#e11d48' : '#0f172a'};">${escapeHtml(formatCurrency(totalRemaining))}</div></div>
+          </div>
+
+          <div class="sign-row">
+            <div>
+              <div class="sign-line"></div>
+              <div class="demo-label">Attending Doctor / Clinician Signature</div>
+            </div>
+            <div class="stamp-box">Clinic Official Stamp</div>
+          </div>
+
+          <div class="footer">Powered by Maaldhis</div>
+        </body>
+      </html>
+    `);
+    printWin.document.close();
+    printWin.focus();
+    setTimeout(() => {
+      printWin.print();
+    }, 250);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
+      <div
+        className="bg-white text-black rounded-2xl max-w-4xl w-full p-8 shadow-2xl space-y-5 max-h-[92vh] overflow-y-auto print:p-0 print:shadow-none"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <ClinicHeader
+          store={store}
+          docTitle="CLINICAL PATIENT FILE"
+          docNumber={patient.patient_code || undefined}
+          docDate={`Printed: ${printTimestamp}`}
+        />
+
+        {/* Demographics */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-gray-50 p-4 rounded-xl border border-gray-200">
+          <div>
+            <span className="text-[10px] font-bold text-gray-500 uppercase block">Patient Name</span>
+            <strong className="text-gray-900">{patient.full_name}</strong>
+          </div>
+          <div>
+            <span className="text-[10px] font-bold text-gray-500 uppercase block">Patient Code</span>
+            <strong className="font-mono text-gray-900">{patient.patient_code || '—'}</strong>
+          </div>
+          <div>
+            <span className="text-[10px] font-bold text-gray-500 uppercase block">Age / Gender</span>
+            <strong className="text-gray-900">{patient.age != null ? `${patient.age} yrs` : '—'} · {patient.gender || '—'}</strong>
+          </div>
+          <div>
+            <span className="text-[10px] font-bold text-gray-500 uppercase block">Blood Group</span>
+            <strong className="text-gray-900">{patient.blood_group || '—'}</strong>
+          </div>
+          <div>
+            <span className="text-[10px] font-bold text-gray-500 uppercase block">Phone</span>
+            <strong className="text-gray-900">{patient.phone || '—'}</strong>
+          </div>
+          <div>
+            <span className="text-[10px] font-bold text-gray-500 uppercase block">Email</span>
+            <strong className="text-gray-900">{patient.email || '—'}</strong>
+          </div>
+          <div>
+            <span className="text-[10px] font-bold text-gray-500 uppercase block">Registered</span>
+            <strong className="font-mono text-gray-900">{regDate}</strong>
+          </div>
+          <div>
+            <span className="text-[10px] font-bold text-gray-500 uppercase block">Next Recall</span>
+            <strong className="font-mono text-cyan-700">{effectiveRecall || 'Not Scheduled'}</strong>
+          </div>
+          <div className="col-span-2 sm:col-span-4">
+            <span className="text-[10px] font-bold text-gray-500 uppercase block">Address</span>
+            <span className="text-gray-800">{patient.address || '—'}</span>
+          </div>
+        </div>
+
+        <AllergyBanner patient={patient} />
+
+        {/* Dental Chart / Tooth History */}
+        <div className="space-y-1.5">
+          <h4 className="text-xs font-black uppercase tracking-wider text-gray-700 border-b border-gray-300 pb-1">
+            Dental Chart &amp; Tooth History Notes ({notedTeeth.length})
+          </h4>
+          <table className="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr className="bg-gray-100 border-b border-gray-300 text-[10px] uppercase text-gray-600">
+                <th className="py-1.5 px-2">Tooth</th>
+                <th className="py-1.5 px-2">Condition</th>
+                <th className="py-1.5 px-2">Surface</th>
+                <th className="py-1.5 px-2">Notes</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200">
+              {notedTeeth.length === 0 ? (
+                <tr><td colSpan={4} className="py-3 text-center text-gray-500">No abnormal tooth findings recorded.</td></tr>
+              ) : (
+                notedTeeth.map((t, idx) => (
+                  <tr key={idx}>
+                    <td className="py-1.5 px-2 font-mono font-bold">Tooth #{t.tooth_number}</td>
+                    <td className="py-1.5 px-2 font-semibold">{t.condition || '—'}</td>
+                    <td className="py-1.5 px-2">{t.surface || '—'}</td>
+                    <td className="py-1.5 px-2 text-gray-700">{t.notes || '—'}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Treatment Plans */}
+        <div className="space-y-1.5">
+          <h4 className="text-xs font-black uppercase tracking-wider text-gray-700 border-b border-gray-300 pb-1">
+            Treatment Plans ({treatmentPlans.length})
+          </h4>
+          <table className="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr className="bg-gray-100 border-b border-gray-300 text-[10px] uppercase text-gray-600">
+                <th className="py-1.5 px-2">Plan</th>
+                <th className="py-1.5 px-2">Phase / Status</th>
+                <th className="py-1.5 px-2 text-right">Est. Cost</th>
+                <th className="py-1.5 px-2">Notes</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200">
+              {treatmentPlans.length === 0 ? (
+                <tr><td colSpan={4} className="py-3 text-center text-gray-500">No treatment plans recorded.</td></tr>
+              ) : (
+                treatmentPlans.map((p: any, idx) => (
+                  <tr key={idx}>
+                    <td className="py-1.5 px-2 font-bold">{p.title || p.name || 'Treatment Plan'}</td>
+                    <td className="py-1.5 px-2 capitalize">{p.phase || p.status || 'Active'}</td>
+                    <td className="py-1.5 px-2 text-right font-mono">{formatCurrency(Number(p.estimated_cost || p.total_cost || 0))}</td>
+                    <td className="py-1.5 px-2 text-gray-700">{p.notes || p.description || '—'}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Appointments & Procedures */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <h4 className="text-xs font-black uppercase tracking-wider text-gray-700 border-b border-gray-300 pb-1">
+              Appointments ({appointments.length})
+            </h4>
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="bg-gray-100 border-b border-gray-300 text-[10px] uppercase text-gray-600">
+                  <th className="py-1.5 px-2">Date</th>
+                  <th className="py-1.5 px-2">Reason</th>
+                  <th className="py-1.5 px-2">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200">
+                {appointments.length === 0 ? (
+                  <tr><td colSpan={3} className="py-3 text-center text-gray-500">No appointments recorded.</td></tr>
+                ) : (
+                  appointments.slice(0, 8).map((a: any, idx) => (
+                    <tr key={idx}>
+                      <td className="py-1.5 px-2 font-mono">{String(a.appointment_date || a.scheduled_at || '').replace('T', ' ').substring(0, 16)}</td>
+                      <td className="py-1.5 px-2">{a.reason || a.notes || 'Visit'}</td>
+                      <td className="py-1.5 px-2 uppercase font-bold text-[10px]">{a.status || 'scheduled'}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="space-y-1.5">
+            <h4 className="text-xs font-black uppercase tracking-wider text-gray-700 border-b border-gray-300 pb-1">
+              Procedures &amp; Invoices ({treatments.length})
+            </h4>
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="bg-gray-100 border-b border-gray-300 text-[10px] uppercase text-gray-600">
+                  <th className="py-1.5 px-2">Invoice #</th>
+                  <th className="py-1.5 px-2">Status</th>
+                  <th className="py-1.5 px-2 text-right">Total</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200">
+                {treatments.length === 0 ? (
+                  <tr><td colSpan={3} className="py-3 text-center text-gray-500">No procedures recorded.</td></tr>
+                ) : (
+                  treatments.slice(0, 8).map((tr, idx) => (
+                    <tr key={idx}>
+                      <td className="py-1.5 px-2 font-mono font-bold">{tr.invoice_no || '—'}</td>
+                      <td className="py-1.5 px-2 uppercase text-[10px]">{tr.status || 'completed'}</td>
+                      <td className="py-1.5 px-2 text-right font-mono font-bold">{formatCurrency(Number(tr.total || 0))}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Rx, Lab, Consents Summary */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="border border-gray-200 rounded-lg p-3 bg-gray-50">
+            <span className="text-[10px] font-bold text-gray-500 uppercase block">Prescriptions</span>
+            <strong className="text-sm text-gray-900">{prescriptions.length} recorded</strong>
+          </div>
+          <div className="border border-gray-200 rounded-lg p-3 bg-gray-50">
+            <span className="text-[10px] font-bold text-gray-500 uppercase block">Lab Orders</span>
+            <strong className="text-sm text-gray-900">{labOrders.length} recorded</strong>
+          </div>
+          <div className="border border-gray-200 rounded-lg p-3 bg-gray-50">
+            <span className="text-[10px] font-bold text-gray-500 uppercase block">Informed Consents</span>
+            <strong className="text-sm text-gray-900">{consents.length} recorded</strong>
+          </div>
+        </div>
+
+        {/* Financial Summary */}
+        <div className="grid grid-cols-3 gap-3 text-xs border-t-2 border-gray-900 pt-3">
+          <div className="bg-gray-50 border border-gray-200 rounded-lg p-3">
+            <span className="text-[10px] font-bold text-gray-500 uppercase block">Total Invoiced</span>
+            <strong className="text-base text-gray-900">{formatCurrency(totalInvoiced)}</strong>
+          </div>
+          <div className="bg-gray-50 border border-gray-200 rounded-lg p-3">
+            <span className="text-[10px] font-bold text-gray-500 uppercase block">Total Paid</span>
+            <strong className="text-base text-emerald-700">{formatCurrency(totalPaid)}</strong>
+          </div>
+          <div className="bg-gray-50 border border-gray-200 rounded-lg p-3">
+            <span className="text-[10px] font-bold text-gray-500 uppercase block">Remaining Due</span>
+            <strong className={`text-base ${totalRemaining > 0 ? 'text-rose-600' : 'text-gray-900'}`}>{formatCurrency(totalRemaining)}</strong>
+          </div>
+        </div>
+
+        <ClinicFooter store={store} showPatientSign={false} />
+
+        <div className="flex justify-end gap-3 pt-4 border-t print:hidden">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-lg bg-gray-100 text-gray-700 text-xs font-bold hover:bg-gray-200 flex items-center gap-1"
+          >
+            <X size={14} /> Close
+          </button>
+          <button
+            type="button"
+            onClick={handlePrintA4}
+            className="px-5 py-2 rounded-lg bg-cyan-600 text-white text-xs font-bold flex items-center gap-1.5 hover:bg-cyan-700 shadow-sm"
+          >
+            <Printer size={14} /> Print Patient File
+          </button>
+        </div>
       </div>
     </div>
   );

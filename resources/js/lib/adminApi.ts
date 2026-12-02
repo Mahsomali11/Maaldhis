@@ -7,30 +7,52 @@ function readXsrfToken(): string {
   return match ? decodeURIComponent(match) : '';
 }
 
+function readMetaCsrfToken(): string {
+  if (typeof document === 'undefined') return '';
+  return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+}
+
 export async function adminFetch<T = any>(
   url: string,
   options: { method?: string; body?: any } = {}
 ): Promise<T> {
   const method = options.method || 'GET';
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-    'X-Requested-With': 'XMLHttpRequest',
+  const buildHeaders = (skipStaleMeta = false): Record<string, string> => {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+
+    if (method !== 'GET' && method !== 'HEAD') {
+      headers['Content-Type'] = 'application/json';
+      const xsrf = readXsrfToken();
+      const metaToken = skipStaleMeta ? '' : readMetaCsrfToken();
+      if (xsrf) {
+        headers['X-XSRF-TOKEN'] = xsrf;
+      } else if (metaToken) {
+        headers['X-CSRF-TOKEN'] = metaToken;
+      }
+    }
+    return headers;
   };
 
-  if (method !== 'GET' && method !== 'HEAD') {
-    headers['Content-Type'] = 'application/json';
-    const xsrf = readXsrfToken();
-    if (xsrf) {
-      headers['X-XSRF-TOKEN'] = xsrf;
-    }
-  }
+  const exec = (skipStaleMeta = false) =>
+    fetch(url, {
+      method,
+      credentials: 'same-origin',
+      headers: buildHeaders(skipStaleMeta),
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
 
-  const res = await fetch(url, {
-    method,
-    credentials: 'same-origin',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  let res = await exec(false);
+  if (res.status === 419) {
+    try {
+      await fetch('/sanctum/csrf-cookie', { credentials: 'same-origin' });
+    } catch {
+      // ignore
+    }
+    res = await exec(true);
+  }
 
   let payload: any = null;
   try {

@@ -135,9 +135,29 @@ class AdminGovernanceController extends Controller
             'is_active' => 'nullable|boolean',
             'starts_at' => 'nullable|date',
             'ends_at' => 'nullable|date',
+            'duration_hours' => 'nullable|integer|min:1|max:8760',
+            'duration_label' => 'nullable|string|max:60',
         ]);
 
-        $ann = SystemAnnouncement::create([
+        $startsAt = !empty($validated['starts_at']) ? \Carbon\Carbon::parse($validated['starts_at']) : null;
+        $endsAt = !empty($validated['ends_at']) ? \Carbon\Carbon::parse($validated['ends_at']) : null;
+
+        if (!$endsAt && !empty($validated['duration_hours'])) {
+            $base = $startsAt ? $startsAt->copy() : now();
+            $endsAt = $base->addHours((int) $validated['duration_hours']);
+        }
+
+        if ($startsAt && $endsAt && $endsAt->lt($startsAt)) {
+            return response()->json([
+                'message' => 'End date/time must be after the start date/time.',
+            ], 422);
+        }
+
+        $durationLabel = !empty($validated['duration_label'])
+            ? trim((string) $validated['duration_label'])
+            : ($this->formatAnnouncementDurationLabel($startsAt, $endsAt, $validated['duration_hours'] ?? null));
+
+        $createData = [
             'id' => (string) Str::uuid(),
             'title' => $validated['title'],
             'message' => $validated['message'],
@@ -145,10 +165,15 @@ class AdminGovernanceController extends Controller
             'severity' => $validated['severity'],
             'target_business_type' => !empty($validated['target_business_type']) ? $validated['target_business_type'] : null,
             'is_active' => $validated['is_active'] ?? true,
-            'starts_at' => $validated['starts_at'] ?? null,
-            'ends_at' => $validated['ends_at'] ?? null,
+            'starts_at' => $startsAt,
+            'ends_at' => $endsAt,
             'created_by' => $request->user()?->id ? (string) $request->user()->id : null,
-        ]);
+        ];
+        if (Schema::hasColumn('system_announcements', 'duration_label')) {
+            $createData['duration_label'] = $durationLabel;
+        }
+
+        $ann = SystemAnnouncement::create($createData);
 
         return response()->json($ann, 201);
     }
@@ -165,9 +190,77 @@ class AdminGovernanceController extends Controller
             'is_active' => 'sometimes|boolean',
             'starts_at' => 'nullable|date',
             'ends_at' => 'nullable|date',
+            'duration_hours' => 'nullable|integer|min:1|max:8760',
+            'duration_label' => 'nullable|string|max:60',
         ]);
-        $ann->update($validated);
-        return response()->json($ann);
+
+        $updates = collect($validated)->except(['duration_hours'])->all();
+
+        $scheduleTouched = array_key_exists('starts_at', $validated)
+            || array_key_exists('ends_at', $validated)
+            || array_key_exists('duration_hours', $validated)
+            || array_key_exists('duration_label', $validated);
+
+        if ($scheduleTouched) {
+            $startsAt = array_key_exists('starts_at', $validated)
+                ? (!empty($validated['starts_at']) ? \Carbon\Carbon::parse($validated['starts_at']) : null)
+                : ($ann->starts_at ? \Carbon\Carbon::parse($ann->starts_at) : null);
+
+            $endsAt = array_key_exists('ends_at', $validated)
+                ? (!empty($validated['ends_at']) ? \Carbon\Carbon::parse($validated['ends_at']) : null)
+                : ($ann->ends_at ? \Carbon\Carbon::parse($ann->ends_at) : null);
+
+            if (!empty($validated['duration_hours']) && empty($validated['ends_at'])) {
+                $base = $startsAt ? $startsAt->copy() : now();
+                $endsAt = $base->addHours((int) $validated['duration_hours']);
+            }
+
+            if ($startsAt && $endsAt && $endsAt->lt($startsAt)) {
+                return response()->json([
+                    'message' => 'End date/time must be after the start date/time.',
+                ], 422);
+            }
+
+            $updates['starts_at'] = $startsAt;
+            $updates['ends_at'] = $endsAt;
+
+            if (Schema::hasColumn('system_announcements', 'duration_label')) {
+                $updates['duration_label'] = array_key_exists('duration_label', $validated) && !empty($validated['duration_label'])
+                    ? trim((string) $validated['duration_label'])
+                    : $this->formatAnnouncementDurationLabel($startsAt, $endsAt, $validated['duration_hours'] ?? null);
+            }
+        } elseif (!Schema::hasColumn('system_announcements', 'duration_label')) {
+            unset($updates['duration_label']);
+        }
+
+        $ann->update($updates);
+        return response()->json($ann->fresh());
+    }
+
+    private function formatAnnouncementDurationLabel(
+        ?\Carbon\Carbon $startsAt,
+        ?\Carbon\Carbon $endsAt,
+        ?int $durationHours = null
+    ): ?string {
+        if ($durationHours !== null && $durationHours > 0) {
+            if ($durationHours % 24 === 0) {
+                $days = (int) ($durationHours / 24);
+                return $days === 1 ? '24 Hours' : "{$days} Days";
+            }
+            return "{$durationHours} Hours";
+        }
+        if ($startsAt && $endsAt) {
+            $hours = max(1, (int) round($startsAt->diffInMinutes($endsAt) / 60));
+            if ($hours >= 24 && $hours % 24 === 0) {
+                $days = (int) ($hours / 24);
+                return $days === 1 ? '1 Day' : "{$days} Days";
+            }
+            return $hours === 1 ? '1 Hour' : "{$hours} Hours";
+        }
+        if ($endsAt) {
+            return 'Until ' . $endsAt->format('M j, Y H:i');
+        }
+        return null;
     }
 
     public function destroyAnnouncement(string $id): JsonResponse

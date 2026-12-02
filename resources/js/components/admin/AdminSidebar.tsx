@@ -14,6 +14,7 @@ const navItems = [
   { label: 'Licenses', icon: KeyRound, path: '/admin/licenses' },
   { label: 'Subscriptions', icon: CreditCard, path: '/admin/subscriptions' },
   { label: 'Payments', icon: DollarSign, path: '/admin/payments' },
+  { label: 'Payment Accounts', icon: CreditCard, path: '/admin/payment-accounts' },
   { label: 'Users', icon: Users, path: '/admin/users' },
   { label: 'Plans', icon: Layers, path: '/admin/plans' },
   { label: 'Analytics', icon: BarChart3, path: '/admin/analytics' },

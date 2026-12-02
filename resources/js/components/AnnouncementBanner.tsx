@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useApp } from '@/context/AppContext';
-import { AlertTriangle, Info, Wrench, X, ExternalLink } from 'lucide-react';
+import { AlertTriangle, Info, Wrench, X, ExternalLink, Calendar, Clock } from 'lucide-react';
 
 interface AnnouncementItem {
   id: string;
@@ -8,7 +8,37 @@ interface AnnouncementItem {
   message: string;
   image_url?: string | null;
   severity: 'info' | 'warning' | 'maintenance';
+  starts_at?: string | null;
+  ends_at?: string | null;
+  duration_label?: string | null;
   created_at?: string;
+}
+
+function formatScheduleDate(val?: string | null): string {
+  if (!val) return '';
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return String(val).replace('T', ' ').substring(0, 16);
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function getScheduleSummary(item: AnnouncementItem): string | null {
+  const parts: string[] = [];
+  if (item.starts_at) {
+    parts.push(`Starts ${formatScheduleDate(item.starts_at)}`);
+  }
+  if (item.duration_label) {
+    parts.push(`Duration: ${item.duration_label}`);
+  }
+  if (item.ends_at) {
+    parts.push(`Ends ${formatScheduleDate(item.ends_at)}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
 }
 
 export default function AnnouncementBanner() {
@@ -146,6 +176,12 @@ export default function AnnouncementBanner() {
                       <ExternalLink size={11} className="opacity-70" />
                     </strong>
                     <span className="opacity-90 line-clamp-2">{a.message}</span>
+                    {getScheduleSummary(a) && (
+                      <span className="mt-1 inline-flex items-center gap-1 text-[11px] opacity-80 font-medium">
+                        <Clock size={11} className="shrink-0" />
+                        <span>{getScheduleSummary(a)}</span>
+                      </span>
+                    )}
                   </div>
                 </div>
                 <button
@@ -214,6 +250,33 @@ export default function AnnouncementBanner() {
               <p className="text-sm text-muted-foreground whitespace-pre-wrap leading-relaxed">
                 {selectedAnnouncement.message}
               </p>
+
+              {(selectedAnnouncement.starts_at || selectedAnnouncement.ends_at || selectedAnnouncement.duration_label) && (
+                <div className="rounded-xl bg-muted/40 border border-border px-3.5 py-2.5 text-xs space-y-1">
+                  <div className="flex items-center gap-1.5 text-foreground font-semibold">
+                    <Calendar size={13} className="text-primary shrink-0" />
+                    <span>
+                      When it runs:{' '}
+                      {selectedAnnouncement.starts_at
+                        ? formatScheduleDate(selectedAnnouncement.starts_at)
+                        : 'Active Immediately'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-muted-foreground">
+                    <Clock size={13} className="shrink-0" />
+                    <span>
+                      How long:{' '}
+                      {selectedAnnouncement.duration_label ||
+                        (selectedAnnouncement.ends_at
+                          ? `Until ${formatScheduleDate(selectedAnnouncement.ends_at)}`
+                          : 'Ongoing')}
+                      {selectedAnnouncement.duration_label && selectedAnnouncement.ends_at
+                        ? ` (Ends ${formatScheduleDate(selectedAnnouncement.ends_at)})`
+                        : ''}
+                    </span>
+                  </div>
+                </div>
+              )}
 
               <div className="flex items-center justify-end pt-3 border-t border-border">
                 <button

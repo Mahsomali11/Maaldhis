@@ -108,22 +108,32 @@ export default function DesktopLayout({ children }: DesktopLayoutProps) {
       }
 
       // Business type boundaries
+      const matchesPrefix = (prefixes: string[]) =>
+        prefixes.some((prefix) => path === prefix || path.startsWith(prefix + '/') || (prefix.endsWith('-') && path.startsWith(prefix)));
+
       if (isHrm) {
-        const blockedForHrm = ['/start-sale', '/pos', '/sale', '/inventory', '/categories', '/sales-report', '/stock-report', '/stock-transfers', '/purchases', '/suppliers', '/customers', '/credit-record', '/returns', '/receipt-history', '/expenses', '/cash-flow', '/payment-accounts', '/dental', '/patients', '/appointments', '/doctors', '/pharmacy'];
-        if (blockedForHrm.some((prefix) => path === prefix || path.startsWith(prefix + '/')) || path.startsWith('/accounting/')) {
+        const blockedForHrm = ['/start-sale', '/pos', '/sale', '/inventory', '/categories', '/sales-report', '/stock-report', '/stock-transfers', '/purchases', '/suppliers', '/customers', '/credit-record', '/returns', '/receipt-history', '/expenses', '/cash-flow', '/payment-accounts', '/dental', '/dental-', '/patients', '/appointments', '/doctors', '/pharmacy'];
+        if (matchesPrefix(blockedForHrm) || path.startsWith('/accounting/')) {
           router.visit('/dashboard');
           return;
         }
       } else if (isPharmacy) {
-        const blockedForPharmacy = ['/start-sale', '/pos', '/sale', '/inventory', '/categories', '/stock-report', '/dental-charting', '/dental-billing', '/dental-catalog', '/dental-doctors'];
-        if (blockedForPharmacy.some((prefix) => path === prefix || path.startsWith(prefix + '/'))) {
+        const blockedForPharmacy = ['/start-sale', '/pos', '/sale', '/inventory', '/categories', '/stock-report', '/dental', '/dental-', '/patients', '/appointments', '/doctors'];
+        if (matchesPrefix(blockedForPharmacy)) {
           router.visit('/pharmacy/dashboard');
           return;
         }
       } else if (isDental) {
         const blockedForDental = ['/start-sale', '/pos', '/sale', '/inventory', '/categories', '/stock-report', '/pharmacy'];
-        if (blockedForDental.some((prefix) => path === prefix || path.startsWith(prefix + '/'))) {
+        if (matchesPrefix(blockedForDental)) {
           router.visit('/dental/dashboard');
+          return;
+        }
+      } else {
+        // Retail / Wholesale / Standard stores must never remain on Dental or Pharmacy clinical routes
+        const blockedForRetail = ['/dental', '/dental-', '/patients', '/appointments', '/doctors', '/pharmacy'];
+        if (matchesPrefix(blockedForRetail)) {
+          router.visit('/dashboard');
           return;
         }
       }
@@ -145,7 +155,7 @@ export default function DesktopLayout({ children }: DesktopLayoutProps) {
     }
 
     const isPharmacyPath = path === '/pharmacy' || path.startsWith('/pharmacy/');
-    const isDentalPath = path.startsWith('/dental/');
+    const isDentalPath = path.startsWith('/dental/') || path.startsWith('/dental-') || ['/patients', '/appointments', '/doctors'].includes(path);
     const currentIsPharmacy = isPharmacyStore(currentStore);
     const currentIsDental = currentStore?.business_type === 'dental_clinic' || currentStore?.business_type === 'dental';
     const currentIsHrm = currentStore?.business_type === 'hrm';

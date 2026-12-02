@@ -8,6 +8,7 @@ import {
   PrintableLabOrderModal,
   PrintableConsentModal,
   PrintablePatientStatementModal,
+  PrintablePatientFileModal,
 } from '@/components/dental/DentalPrintModals';
 import { useApp } from '@/context/AppContext';
 import { api as apiClient } from '@/api';
@@ -156,6 +157,7 @@ export default function PatientDetailsPage({ patientId, initialPatient, initialP
   const [showDentalRxPrint, setShowDentalRxPrint] = useState<DentalTreatment | null>(null);
   const [printLabOrder, setPrintLabOrder] = useState<DentalLabOrder | null>(null);
   const [printConsent, setPrintConsent] = useState<DentalConsent | null>(null);
+  const [showPatientFilePrint, setShowPatientFilePrint] = useState(false);
   const [labForm, setLabForm] = useState({ lab_name: '', prosthetic_type: 'PFM Crown', tooth_numbers: '', shade: 'A2', due_date: '', cost: '0', instructions: '' });
   const [consentForm, setConsentForm] = useState({ procedure_summary: '', risks_disclosed: 'Pain, swelling, bleeding, nerve sensitivity, or need for further intervention explained.', patient_signature_name: '', witness_name: '' });
   const [savingLabOrConsent, setSavingLabOrConsent] = useState(false);
@@ -735,7 +737,7 @@ export default function PatientDetailsPage({ patientId, initialPatient, initialP
               <ArrowLeft size={14} /> Back to Patients
             </button>
             <button
-              onClick={() => window.print()}
+              onClick={() => setShowPatientFilePrint(true)}
               className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-card text-foreground hover:bg-accent text-xs font-bold border border-border transition-colors"
               title="Print Patient File"
             >
@@ -2373,6 +2375,23 @@ export default function PatientDetailsPage({ patientId, initialPatient, initialP
           treatments={invoices}
           payments={patientPayments}
           onClose={() => setShowStatementPrint(false)}
+          formatCurrency={formatCurrency}
+        />
+      )}
+
+      {showPatientFilePrint && (
+        <PrintablePatientFileModal
+          store={currentStore}
+          patient={patient}
+          chartEntries={Object.values(chartEntries)}
+          treatmentPlans={treatmentPlans}
+          appointments={appointments}
+          treatments={invoices}
+          prescriptions={patientPrescriptions}
+          labOrders={labOrders}
+          consents={consents}
+          recallDate={recallDate}
+          onClose={() => setShowPatientFilePrint(false)}
           formatCurrency={formatCurrency}
         />
       )}

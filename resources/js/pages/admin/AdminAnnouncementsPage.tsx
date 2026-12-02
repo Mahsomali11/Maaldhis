@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import PageHeader from '@/components/PageHeader';
 import { csrfFetch } from '@/api';
 import { toast } from 'sonner';
-import { Trash2, Plus, CheckCircle2, AlertTriangle, Image as ImageIcon, Upload, X, Edit2 } from 'lucide-react';
+import { Trash2, Plus, CheckCircle2, AlertTriangle, Image as ImageIcon, Upload, X, Edit2, Calendar, Clock } from 'lucide-react';
 
 interface Announcement {
   id: string;
@@ -14,7 +14,40 @@ interface Announcement {
   is_active: boolean;
   starts_at?: string | null;
   ends_at?: string | null;
+  duration_label?: string | null;
   created_at: string;
+}
+
+type DurationPreset = 'indefinite' | '24h' | '3d' | '7d' | '30d' | 'custom';
+
+const DURATION_PRESET_HOURS: Record<Exclude<DurationPreset, 'indefinite' | 'custom'>, { hours: number; label: string }> = {
+  '24h': { hours: 24, label: '24 Hours' },
+  '3d': { hours: 72, label: '3 Days' },
+  '7d': { hours: 168, label: '7 Days' },
+  '30d': { hours: 720, label: '30 Days' },
+};
+
+function toDateTimeLocal(val?: string | null): string {
+  if (!val) return '';
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) {
+    return String(val).replace(' ', 'T').substring(0, 16);
+  }
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatDateTimeDisplay(val?: string | null): string {
+  if (!val) return '';
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return String(val).replace('T', ' ').substring(0, 16);
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 export default function AdminAnnouncementsPage() {
@@ -33,6 +66,7 @@ export default function AdminAnnouncementsPage() {
     target_business_type: '',
     starts_at: '',
     ends_at: '',
+    duration_preset: 'indefinite' as DurationPreset,
   });
 
   const load = useCallback(async () => {
@@ -59,6 +93,7 @@ export default function AdminAnnouncementsPage() {
       target_business_type: '',
       starts_at: '',
       ends_at: '',
+      duration_preset: 'indefinite',
     });
   };
 
@@ -100,6 +135,20 @@ export default function AdminAnnouncementsPage() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.title.trim() || !form.message.trim()) return;
+
+    const presetMeta =
+      form.duration_preset !== 'indefinite' && form.duration_preset !== 'custom'
+        ? DURATION_PRESET_HOURS[form.duration_preset]
+        : null;
+
+    let computedEndsAt: string | null = null;
+    if (form.duration_preset === 'custom') {
+      computedEndsAt = form.ends_at || null;
+    } else if (presetMeta) {
+      const base = form.starts_at ? new Date(form.starts_at) : new Date();
+      computedEndsAt = new Date(base.getTime() + presetMeta.hours * 3600 * 1000).toISOString();
+    }
+
     setSaving(true);
     try {
       const url = editingId ? `/api/admin/announcements/${editingId}` : '/api/admin/announcements';
@@ -113,7 +162,9 @@ export default function AdminAnnouncementsPage() {
           severity: form.severity,
           target_business_type: form.target_business_type || null,
           starts_at: form.starts_at || null,
-          ends_at: form.ends_at || null,
+          ends_at: computedEndsAt,
+          duration_hours: presetMeta ? presetMeta.hours : null,
+          duration_label: presetMeta ? presetMeta.label : null,
           is_active: true,
         }),
       });
@@ -132,14 +183,19 @@ export default function AdminAnnouncementsPage() {
 
   const startEdit = (item: Announcement) => {
     setEditingId(item.id);
+    const matchingPreset = (Object.entries(DURATION_PRESET_HOURS).find(
+      ([, meta]) => meta.label === item.duration_label
+    )?.[0] || (item.ends_at ? 'custom' : 'indefinite')) as DurationPreset;
+
     setForm({
       title: item.title,
       message: item.message,
       image_url: item.image_url || '',
       severity: item.severity,
       target_business_type: item.target_business_type || '',
-      starts_at: item.starts_at ? String(item.starts_at).split('T')[0] : '',
-      ends_at: item.ends_at ? String(item.ends_at).split('T')[0] : '',
+      starts_at: toDateTimeLocal(item.starts_at),
+      ends_at: toDateTimeLocal(item.ends_at),
+      duration_preset: matchingPreset,
     });
   };
 
@@ -250,34 +306,83 @@ export default function AdminAnnouncementsPage() {
               </div>
             </div>
 
-            <select
-              value={form.target_business_type}
-              onChange={(e) => setForm({ ...form, target_business_type: e.target.value })}
-              className="px-3 h-10 rounded-lg border border-input bg-background"
-            >
-              <option value="">All Stores (Global)</option>
-              <option value="standard_retail">Standard Retail Only</option>
-              <option value="wholesale">Wholesale Only</option>
-              <option value="pharmacy">Pharmacy Only</option>
-              <option value="dental_clinic">Dental Clinics Only</option>
-              <option value="hrm">HRM Only</option>
-            </select>
+            <div>
+              <label className="block text-[11px] font-bold text-muted-foreground uppercase mb-1">
+                Target Audience
+              </label>
+              <select
+                value={form.target_business_type}
+                onChange={(e) => setForm({ ...form, target_business_type: e.target.value })}
+                className="w-full px-3 h-10 rounded-lg border border-input bg-background"
+              >
+                <option value="">All Stores (Global)</option>
+                <option value="standard_retail">Standard Retail Only</option>
+                <option value="wholesale">Wholesale Only</option>
+                <option value="pharmacy">Pharmacy Only</option>
+                <option value="dental_clinic">Dental Clinics Only</option>
+                <option value="hrm">HRM Only</option>
+              </select>
+            </div>
 
-            <input
-              type="date"
-              value={form.starts_at}
-              onChange={(e) => setForm({ ...form, starts_at: e.target.value })}
-              className="px-3 h-10 rounded-lg border border-input bg-background"
-              title="Start Date (optional)"
-            />
+            <div>
+              <label className="block text-[11px] font-bold text-muted-foreground uppercase mb-1">
+                When It Runs (Starts At)
+              </label>
+              <input
+                type="datetime-local"
+                value={form.starts_at}
+                onChange={(e) => setForm({ ...form, starts_at: e.target.value })}
+                className="w-full px-3 h-10 rounded-lg border border-input bg-background"
+                title="Leave blank to start immediately"
+              />
+            </div>
 
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-4 h-10 rounded-lg bg-primary text-primary-foreground font-bold hover:opacity-90 flex items-center justify-center gap-1.5"
-            >
-              <Plus size={14} /> {saving ? 'Saving...' : (editingId ? 'Update Banner' : 'Publish Banner')}
-            </button>
+            <div>
+              <label className="block text-[11px] font-bold text-muted-foreground uppercase mb-1">
+                How Long It Runs (Duration)
+              </label>
+              <select
+                value={form.duration_preset}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    duration_preset: e.target.value as DurationPreset,
+                  })
+                }
+                className="w-full px-3 h-10 rounded-lg border border-input bg-background"
+              >
+                <option value="indefinite">Indefinite (Until Paused)</option>
+                <option value="24h">24 Hours</option>
+                <option value="3d">3 Days</option>
+                <option value="7d">7 Days</option>
+                <option value="30d">30 Days</option>
+                <option value="custom">Custom End Date &amp; Time</option>
+              </select>
+            </div>
+
+            {form.duration_preset === 'custom' && (
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-bold text-muted-foreground uppercase mb-1">
+                  Ends / Expires At
+                </label>
+                <input
+                  type="datetime-local"
+                  value={form.ends_at}
+                  onChange={(e) => setForm({ ...form, ends_at: e.target.value })}
+                  className="w-full px-3 h-10 rounded-lg border border-input bg-background"
+                />
+              </div>
+            )}
+
+            <div className={`${form.duration_preset === 'custom' ? 'sm:col-span-1' : 'sm:col-span-3'} flex items-end justify-end`}>
+              <button
+                type="submit"
+                disabled={saving}
+                className="w-full sm:w-auto px-5 h-10 rounded-lg bg-primary text-primary-foreground font-bold hover:opacity-90 flex items-center justify-center gap-1.5"
+              >
+                <Plus size={14} /> {saving ? 'Saving...' : (editingId ? 'Update Banner' : 'Publish Banner')}
+              </button>
+            </div>
           </form>
         </div>
 
@@ -287,6 +392,7 @@ export default function AdminAnnouncementsPage() {
               <tr>
                 <th className="py-3 px-4">Announcement</th>
                 <th className="py-3 px-4">Target Audience</th>
+                <th className="py-3 px-4">Schedule &amp; Duration</th>
                 <th className="py-3 px-4">Severity</th>
                 <th className="py-3 px-4">Status</th>
                 <th className="py-3 px-4 text-right">Actions</th>
@@ -294,11 +400,17 @@ export default function AdminAnnouncementsPage() {
             </thead>
             <tbody className="divide-y divide-border">
               {loading ? (
-                <tr><td colSpan={5} className="py-10 text-center text-muted-foreground">Loading...</td></tr>
+                <tr><td colSpan={6} className="py-10 text-center text-muted-foreground">Loading...</td></tr>
               ) : items.length === 0 ? (
-                <tr><td colSpan={5} className="py-10 text-center text-muted-foreground">No announcements created yet.</td></tr>
+                <tr><td colSpan={6} className="py-10 text-center text-muted-foreground">No announcements created yet.</td></tr>
               ) : (
-                items.map((a) => (
+                items.map((a) => {
+                  const nowMs = Date.now();
+                  const startsMs = a.starts_at ? new Date(a.starts_at).getTime() : null;
+                  const endsMs = a.ends_at ? new Date(a.ends_at).getTime() : null;
+                  const isScheduled = Boolean(a.is_active && startsMs && startsMs > nowMs);
+                  const isExpired = Boolean(endsMs && endsMs < nowMs);
+                  return (
                   <tr key={a.id}>
                     <td className="py-3 px-4">
                       <div className="flex items-start gap-3">
@@ -313,6 +425,19 @@ export default function AdminAnnouncementsPage() {
                     </td>
                     <td className="py-3 px-4 font-mono">
                       {a.target_business_type ? a.target_business_type : 'All Stores'}
+                    </td>
+                    <td className="py-3 px-4 space-y-1">
+                      <div className="flex items-center gap-1 text-[11px] text-foreground">
+                        <Calendar size={11} className="text-muted-foreground shrink-0" />
+                        <span>{a.starts_at ? formatDateTimeDisplay(a.starts_at) : 'Starts Immediately'}</span>
+                      </div>
+                      <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                        <Clock size={11} className="shrink-0" />
+                        <span>
+                          {a.duration_label ? `${a.duration_label} · ` : ''}
+                          {a.ends_at ? `Ends ${formatDateTimeDisplay(a.ends_at)}` : 'No Expiry'}
+                        </span>
+                      </div>
                     </td>
                     <td className="py-3 px-4 uppercase font-bold">
                       <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] ${
@@ -330,10 +455,17 @@ export default function AdminAnnouncementsPage() {
                         type="button"
                         onClick={() => toggleActive(a)}
                         className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold ${
-                          a.is_active ? 'bg-emerald-500/15 text-emerald-500' : 'bg-muted text-muted-foreground'
+                          !a.is_active
+                            ? 'bg-muted text-muted-foreground'
+                            : isExpired
+                              ? 'bg-rose-500/15 text-rose-500'
+                              : isScheduled
+                                ? 'bg-amber-500/15 text-amber-500'
+                                : 'bg-emerald-500/15 text-emerald-500'
                         }`}
                       >
-                        <CheckCircle2 size={11} /> {a.is_active ? 'Active' : 'Paused'}
+                        <CheckCircle2 size={11} />
+                        {!a.is_active ? 'Paused' : isExpired ? 'Expired' : isScheduled ? 'Scheduled' : 'Active'}
                       </button>
                     </td>
                     <td className="py-3 px-4 text-right">
@@ -357,7 +489,8 @@ export default function AdminAnnouncementsPage() {
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

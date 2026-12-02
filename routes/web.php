@@ -95,6 +95,7 @@ Route::prefix('admin')->middleware(['auth', 'admin', 'role:super_admin'])->group
     Route::get('/audit-history', fn() => Inertia::render('admin/AdminAuditHistoryPage'));
     Route::get('/subscriptions', fn() => Inertia::render('admin/AdminSubscriptionsPage'));
     Route::get('/payments', fn() => Inertia::render('admin/AdminPaymentsPage'));
+    Route::get('/payment-accounts', fn() => Inertia::render('admin/AdminPaymentAccountsPage'));
     Route::get('/users', fn() => Inertia::render('admin/AdminUsersPage'));
     Route::get('/plans', fn() => Inertia::render('admin/AdminPlansPage'));
     Route::get('/analytics', fn() => Inertia::render('admin/AdminAnalyticsPage'));

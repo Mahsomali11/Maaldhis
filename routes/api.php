@@ -93,6 +93,7 @@ Route::middleware(['auth:sanctum'])->group(function () {
 
     Route::get('/announcements/active', [\App\Http\Controllers\Admin\AdminGovernanceController::class, 'activeAnnouncements']);
     Route::get('/owner/stores-summary', [\App\Http\Controllers\Admin\AdminGovernanceController::class, 'ownerStoresSummary']);
+    Route::post('/user/active-store', [\App\Http\Controllers\WebAuthController::class, 'setActiveStore']);
     Route::get('/shift-close/summary', [\App\Http\Controllers\StoreShiftCloseController::class, 'summary']);
     Route::post('/shift-close', [\App\Http\Controllers\StoreShiftCloseController::class, 'store']);
 
@@ -344,9 +345,16 @@ Route::middleware(['auth:sanctum'])->group(function () {
         Route::prefix('admin')->middleware(['admin', 'role:super_admin'])->group(function () {
             Route::get('/licenses/audit-summaries', [\App\Http\Controllers\Admin\AdminLicenseController::class, 'summaries']);
             Route::get('/licenses/billing', [\App\Http\Controllers\Admin\AdminLicenseController::class, 'billingIndex']);
+            Route::post('/licenses/billing/{logId}/settle', [\App\Http\Controllers\Admin\AdminLicenseController::class, 'settleCredit']);
             Route::get('/licenses/{id}/history', [\App\Http\Controllers\Admin\AdminLicenseController::class, 'history']);
+            Route::get('/licenses/{id}/statement', [\App\Http\Controllers\Admin\AdminLicenseController::class, 'statement']);
             Route::post('/licenses/{id}/extend', [\App\Http\Controllers\Admin\AdminLicenseController::class, 'extend']);
             Route::post('/licenses/{id}/change-plan', [\App\Http\Controllers\Admin\AdminLicenseController::class, 'changePlan']);
+
+            Route::get('/payment-accounts', [\App\Http\Controllers\Admin\AdminPlatformPaymentAccountController::class, 'index']);
+            Route::post('/payment-accounts', [\App\Http\Controllers\Admin\AdminPlatformPaymentAccountController::class, 'store']);
+            Route::put('/payment-accounts/{id}', [\App\Http\Controllers\Admin\AdminPlatformPaymentAccountController::class, 'update']);
+            Route::delete('/payment-accounts/{id}', [\App\Http\Controllers\Admin\AdminPlatformPaymentAccountController::class, 'destroy']);
 
             Route::get('/business-models', [\App\Http\Controllers\Admin\AdminBusinessModelController::class, 'adminIndex']);
             Route::post('/business-models', [\App\Http\Controllers\Admin\AdminBusinessModelController::class, 'store']);

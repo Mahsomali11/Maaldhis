@@ -57,7 +57,7 @@ export function clearClientAuthCaches(): void {
   }
 }
 
-const getCsrfToken = () => {
+const getXsrfCookie = (): string => {
   if (typeof document === 'undefined') return '';
   const name = 'XSRF-TOKEN=';
   const parts = document.cookie ? document.cookie.split(';') : [];
@@ -72,9 +72,15 @@ const getCsrfToken = () => {
       }
     }
   }
-  const metaToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
-  return metaToken || '';
+  return '';
 };
+
+const getMetaCsrfToken = (): string => {
+  if (typeof document === 'undefined') return '';
+  return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+};
+
+const getCsrfToken = () => getXsrfCookie() || getMetaCsrfToken();
 
 const inFlightRequests = new Map<string, Promise<any>>();
 
@@ -105,19 +111,17 @@ export const getApiHeaders = getHeaders;
  * and automatically refreshes the CSRF cookie + retries once on 419 mismatch.
  */
 export async function csrfFetch(url: string, options: RequestInit = {}): Promise<Response> {
-  const buildHeaders = (): Record<string, string> => {
-    const xsrf = getCsrfToken();
-    const metaToken =
-      typeof document !== 'undefined'
-        ? document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || ''
-        : '';
+  const buildHeaders = (skipStaleMeta = false): Record<string, string> => {
+    const xsrf = getXsrfCookie();
+    const metaToken = skipStaleMeta ? '' : getMetaCsrfToken();
     const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
     const base: Record<string, string> = {
       Accept: 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
       ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
-      ...(xsrf ? { 'X-XSRF-TOKEN': xsrf } : {}),
-      ...(metaToken ? { 'X-CSRF-TOKEN': metaToken } : {}),
+      // Prefer live XSRF-TOKEN cookie; only fall back to <meta name="csrf-token"> when cookie is absent
+      // because Laravel checks X-CSRF-TOKEN before X-XSRF-TOKEN and a stale meta tag triggers 419.
+      ...(xsrf ? { 'X-XSRF-TOKEN': xsrf } : metaToken ? { 'X-CSRF-TOKEN': metaToken } : {}),
     };
     if (options.headers && typeof options.headers === 'object' && !Array.isArray(options.headers)) {
       Object.assign(base, options.headers as Record<string, string>);
@@ -125,21 +129,21 @@ export async function csrfFetch(url: string, options: RequestInit = {}): Promise
     return base;
   };
 
-  const exec = () =>
+  const exec = (skipStaleMeta = false) =>
     fetch(url, {
       credentials: 'same-origin',
       ...options,
-      headers: buildHeaders(),
+      headers: buildHeaders(skipStaleMeta),
     });
 
-  let res = await exec();
+  let res = await exec(false);
   if (res.status === 419) {
     try {
       await fetch('/sanctum/csrf-cookie', { credentials: 'same-origin' });
     } catch (_) {
       // ignore
     }
-    res = await exec();
+    res = await exec(true);
   }
   return res;
 }

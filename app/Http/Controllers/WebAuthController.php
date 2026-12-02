@@ -77,6 +77,26 @@ class WebAuthController extends Controller
     public function logout(Request $request)
     {
         $userId = Auth::id();
+        $user = Auth::user();
+        if ($userId && $user) {
+            $lastStoreId = $request->cookie('active_store_id')
+                ?? ($_COOKIE['active_store_id'] ?? null)
+                ?? ($request->hasSession() ? $request->session()->get('active_store_id') : null);
+            if ($lastStoreId && \Illuminate\Support\Str::isUuid((string) $lastStoreId)) {
+                try {
+                    $ctx = PerformanceCache::getUserAccessContext((string) $userId, $user->email ?? null);
+                    $allowedIds = array_values(array_unique(array_filter(array_merge(
+                        $ctx['owned_store_ids'] ?? [],
+                        array_keys($ctx['staff_roles_by_store'] ?? [])
+                    ))));
+                    if (in_array((string) $lastStoreId, $allowedIds, true) || !empty($ctx['is_admin'])) {
+                        \App\Models\User::where('id', $userId)->update([
+                            'last_active_store_id' => (string) $lastStoreId,
+                        ]);
+                    }
+                } catch (\Throwable $_) {}
+            }
+        }
         Auth::logout();
         if ($userId) {
             PerformanceCache::forgetUserAccessContext((string) $userId);
@@ -98,6 +118,44 @@ class WebAuthController extends Controller
         }
 
         return redirect('/login')->withCookie($forgetStoreCookie);
+    }
+
+    /**
+     * Persist the user's active store selection to DB, session, and cookie
+     * so it survives logout/login and reloads cleanly.
+     */
+    public function setActiveStore(Request $request)
+    {
+        $validated = $request->validate([
+            'store_id' => 'required|uuid',
+        ]);
+
+        $user = $request->user();
+        if (!$user) {
+            return response()->json(['error' => 'Unauthenticated'], 401);
+        }
+
+        $storeId = (string) $validated['store_id'];
+        $ctx = PerformanceCache::getUserAccessContext((string) $user->id, $user->email ?? null);
+        $allowedIds = array_values(array_unique(array_filter(array_merge(
+            $ctx['owned_store_ids'] ?? [],
+            array_keys($ctx['staff_roles_by_store'] ?? [])
+        ))));
+
+        if (!in_array($storeId, $allowedIds, true) && empty($ctx['is_admin'])) {
+            return response()->json(['error' => 'Forbidden: Store access denied.'], 403);
+        }
+
+        \App\Models\User::where('id', $user->id)->update([
+            'last_active_store_id' => $storeId,
+        ]);
+
+        if ($request->hasSession()) {
+            $request->session()->put('active_store_id', $storeId);
+        }
+
+        $cookie = cookie('active_store_id', $storeId, 525600, '/', null, false, false);
+        return response()->json(['success' => true, 'store_id' => $storeId])->withCookie($cookie);
     }
 
     // ================================================================

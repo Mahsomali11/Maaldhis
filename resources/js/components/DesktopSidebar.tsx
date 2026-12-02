@@ -5,7 +5,7 @@ import {
   Settings, BookOpen, HelpCircle, Store, LogOut, ChevronDown, Check, Plus, Lock, User, Wallet,
   ChevronsUpDown, ShieldCheck, LayoutDashboard, Database, Smartphone, DollarSign, Layers,
   Stethoscope, Calendar, HeartPulse, UserCheck, Pill, Briefcase, Scale, Landmark,
-  ClipboardCheck, ShieldAlert, Trash2, CalendarCheck
+  ClipboardCheck, ShieldAlert, Trash2, CalendarCheck, X
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { useAdmin } from '@/context/AdminContext';
@@ -261,10 +261,11 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
   const { hasFeature } = useFeatureAccess();
   const { systemName, systemLogo } = useSystemBranding();
   
-  const [storeDropdownOpen, setStoreDropdownOpen] = useState(false);
+  const [storeModalOpen, setStoreModalOpen] = useState(false);
+  const [pendingStoreId, setPendingStoreId] = useState<string>('');
+  const [confirmSwitchModal, setConfirmSwitchModal] = useState(false);
   const [openMenus, setOpenMenus] = useState<Record<string, boolean>>({});
   const toggleMenu = (key: string) => setOpenMenus(prev => ({ ...prev, [key]: !prev[key] }));
-  const dropdownRef = useRef<HTMLDivElement>(null);
   
   const pageAuthUser = props?.auth?.user;
   const hasAssignedStore = Boolean(pageAuthUser?.assigned_store_id || user?.assigned_store_id);
@@ -282,15 +283,11 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
     ? (admin?.admin_role || pageAuthUser?.admin_role || 'super_admin')
     : (pageAuthUser?.role || user?.role || 'owner');
 
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setStoreDropdownOpen(false);
-      }
-    };
-    if (storeDropdownOpen) document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [storeDropdownOpen]);
+  const openStoreSwitchModal = () => {
+    setPendingStoreId(currentStore?.id || '');
+    setConfirmSwitchModal(false);
+    setStoreModalOpen(true);
+  };
 
   const isActive = (path: string) => {
     if (location.pathname === path) return true;
@@ -576,12 +573,12 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
 
         {/* Store Selector */}
         {!isAdmin && (
-          <div className="px-6 mb-4 relative z-50" ref={dropdownRef}>
+          <div className="px-6 mb-4 relative z-20">
             <button
               type="button"
               onClick={() => {
                 if (role === 'owner') {
-                  setStoreDropdownOpen(!storeDropdownOpen);
+                  openStoreSwitchModal();
                 }
               }}
               className={`w-full flex items-center justify-between bg-card border border-border p-3 rounded-2xl transition-all shadow-sm ${role === 'owner' ? 'hover:shadow-md hover:border-primary/30 cursor-pointer' : 'cursor-default'}`}
@@ -601,45 +598,6 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
               </div>
               {role === 'owner' && <ChevronsUpDown size={16} className="text-muted-foreground shrink-0" />}
             </button>
-
-            {role === 'owner' && storeDropdownOpen && (
-              <div className="absolute top-full left-6 right-6 mt-2 bg-card border border-border rounded-2xl shadow-xl overflow-hidden text-foreground animate-in fade-in slide-in-from-top-2 duration-200">
-                <div className="p-3 border-b border-border bg-muted/10">
-                  <p className="font-bold text-sm text-foreground truncate">{currentStore?.store_name || 'My Store'}</p>
-                  <p className="text-xs font-medium text-muted-foreground truncate">{currentStore?.location || 'No location set'}</p>
-                </div>
-                <div className="p-2 max-h-48 overflow-y-auto space-y-1 scrollbar-hide">
-                  {stores.map(store => (
-                    <button
-                      key={store.id}
-                      onClick={() => {
-                        setCurrentStore(store);
-                        setStoreDropdownOpen(false);
-                        const isDental = store.business_type === 'dental_clinic' || store.business_type === 'dental';
-                        const targetIsPharmacy = isPharmacyStore(store);
-                        const target = targetIsPharmacy ? '/pharmacy/dashboard' : isDental ? '/dental/dashboard' : '/dashboard';
-                        navigate(target);
-                      }}
-                      className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-bold transition-all ${
-                        store.id === currentStore?.id
-                          ? 'bg-primary text-primary-foreground shadow-sm border border-primary/30'
-                          : 'hover:bg-muted text-foreground'
-                      }`}
-                    >
-                      <span className="truncate">{store.store_name}</span>
-                      {store.id === currentStore?.id && <Check size={16} />}
-                    </button>
-                  ))}
-                </div>
-                {role === 'owner' && (
-                  <div className="border-t border-border p-2 bg-muted/30">
-                    <button onClick={() => { setStoreDropdownOpen(false); navigate('/create-store'); }} className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-bold bg-card border border-border hover:bg-muted transition-colors text-foreground shadow-sm">
-                      <Plus size={16} /> <span>Add New Store</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         )}
 
@@ -663,6 +621,7 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
                <SidebarNavItem {...sharedNavProps} label="Audit History" icon={Clock} path="/admin/audit-history" />
                <SidebarNavItem {...sharedNavProps} label="Subscriptions" icon={CreditCard} path="/admin/subscriptions" />
                <SidebarNavItem {...sharedNavProps} label="Payments" icon={DollarSign} path="/admin/payments" />
+               <SidebarNavItem {...sharedNavProps} label="Payment Accounts" icon={Wallet} path="/admin/payment-accounts" />
                <SidebarNavItem {...sharedNavProps} label="Users" icon={Users} path="/admin/users" />
                <SidebarNavItem {...sharedNavProps} label="Plans" icon={Layers} path="/admin/plans" />
                <SidebarNavItem {...sharedNavProps} label="Analytics" icon={BarChart3} path="/admin/analytics" />
@@ -721,6 +680,162 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
            </div>
         </div>
       </aside>
+
+      {/* Store Switch Modal with Save + Are You Sure Confirmation */}
+      {storeModalOpen && role === 'owner' && (
+        <div
+          className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => {
+            setStoreModalOpen(false);
+            setConfirmSwitchModal(false);
+          }}
+        >
+          <div
+            className="w-full max-w-md bg-card border border-border rounded-2xl shadow-2xl overflow-hidden text-foreground"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-border bg-muted/20">
+              <div>
+                <h3 className="text-base font-bold text-foreground">
+                  {confirmSwitchModal ? 'Confirm Store Switch' : 'Switch Store / Branch'}
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  {confirmSwitchModal
+                    ? 'Confirm switching your active workspace'
+                    : `Current: ${currentStore?.store_name || 'My Store'}`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setStoreModalOpen(false);
+                  setConfirmSwitchModal(false);
+                }}
+                className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {!confirmSwitchModal ? (
+              <div className="p-5 space-y-4">
+                <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
+                  {stores.map((store) => {
+                    const isSelected = store.id === pendingStoreId;
+                    const isCurrent = store.id === currentStore?.id;
+                    return (
+                      <button
+                        key={store.id}
+                        type="button"
+                        onClick={() => setPendingStoreId(store.id)}
+                        className={`w-full flex items-center justify-between px-3.5 py-3 rounded-xl border text-left transition-all ${
+                          isSelected
+                            ? 'border-primary bg-primary/10 text-foreground shadow-sm'
+                            : 'border-border bg-background hover:bg-muted/50 text-foreground'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-sm truncate">{store.store_name}</span>
+                            {isCurrent && (
+                              <span className="px-1.5 py-0.5 rounded bg-muted text-[10px] font-bold uppercase text-muted-foreground">
+                                Active
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-muted-foreground truncate mt-0.5">
+                            {(store.business_type || 'retail').replace(/_/g, ' ')}
+                            {store.location ? ` · ${store.location}` : ''}
+                          </p>
+                        </div>
+                        {isSelected && <Check size={16} className="text-primary shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStoreModalOpen(false);
+                    navigate('/create-store');
+                  }}
+                  className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold bg-muted/40 border border-border hover:bg-muted transition-colors text-foreground"
+                >
+                  <Plus size={14} /> <span>Add New Store</span>
+                </button>
+
+                <div className="flex gap-3 pt-2 border-t border-border">
+                  <button
+                    type="button"
+                    onClick={() => setStoreModalOpen(false)}
+                    className="flex-1 py-2.5 rounded-xl bg-muted text-foreground text-sm font-bold hover:bg-accent"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!pendingStoreId || pendingStoreId === currentStore?.id}
+                    onClick={() => setConfirmSwitchModal(true)}
+                    className="flex-1 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-bold hover:opacity-90 disabled:opacity-50"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+            ) : (
+              (() => {
+                const targetStore = stores.find((s) => s.id === pendingStoreId);
+                return (
+                  <div className="p-5 space-y-5">
+                    <div className="bg-muted/30 border border-border rounded-xl p-4 text-sm">
+                      <p className="font-bold text-foreground">
+                        Are you sure you want to switch to {targetStore?.store_name || 'this store'}?
+                      </p>
+                      <p className="text-xs text-muted-foreground mt-1">
+                        Your active workspace and navigation will update to {targetStore?.store_name}.
+                      </p>
+                    </div>
+                    <div className="flex gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmSwitchModal(false)}
+                        className="flex-1 py-2.5 rounded-xl bg-muted text-foreground text-sm font-bold hover:bg-accent"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!targetStore) return;
+                          setCurrentStore(targetStore);
+                          setStoreModalOpen(false);
+                          setConfirmSwitchModal(false);
+                          const isDental =
+                            targetStore.business_type === 'dental_clinic' ||
+                            targetStore.business_type === 'dental';
+                          const targetIsPharmacy = isPharmacyStore(targetStore);
+                          const targetRoute = targetIsPharmacy
+                            ? '/pharmacy/dashboard'
+                            : isDental
+                              ? '/dental/dashboard'
+                              : targetStore.business_type === 'hrm'
+                                ? '/hrm-dashboard'
+                                : '/dashboard';
+                          navigate(targetRoute);
+                        }}
+                        className="flex-1 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-bold hover:opacity-90"
+                      >
+                        Yes
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()
+            )}
+          </div>
+        </div>
+      )}
     </>
   );
 }

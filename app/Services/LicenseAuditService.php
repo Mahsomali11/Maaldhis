@@ -8,6 +8,7 @@ use App\Models\LicenseExtension;
 use App\Models\LicenseExtensionLog;
 use App\Models\Plan;
 use App\Models\PlatformPayment;
+use App\Models\PlatformPaymentAccount;
 use App\Models\Store;
 use App\Models\User;
 use App\Support\PerformanceCache;
@@ -85,6 +86,9 @@ class LicenseAuditService
                 'event_type' => 'extension',
                 'billing_status' => $billingStatus,
                 'amount' => $amount,
+                'paid_amount' => $billingStatus === 'paid' && $amount !== null ? $amount : 0,
+                'settled_at' => $billingStatus === 'paid' ? now() : null,
+                'settled_by' => $billingStatus === 'paid' ? $admin->id : null,
                 'old_expiry_date' => $oldExpiryStr,
                 'new_expiry_date' => $newExpiryStr,
                 'duration_label' => $durationLabel,
@@ -96,6 +100,8 @@ class LicenseAuditService
             if ($billingStatus === 'paid' && $amount !== null && $amount > 0 && $primaryStoreId) {
                 PlatformPayment::create([
                     'store_id' => $primaryStoreId,
+                    'license_id' => $license->id,
+                    'license_extension_log_id' => $log->id,
                     'amount' => $amount,
                     'status' => 'completed',
                     'payment_method' => 'manual_admin_extend',
@@ -179,6 +185,9 @@ class LicenseAuditService
                 'event_type' => 'upgrade',
                 'billing_status' => $billingStatus,
                 'amount' => $amount,
+                'paid_amount' => $billingStatus === 'paid' && $amount !== null ? $amount : 0,
+                'settled_at' => $billingStatus === 'paid' ? now() : null,
+                'settled_by' => $billingStatus === 'paid' ? $admin->id : null,
                 'old_plan_id' => $oldPlan?->id,
                 'new_plan_id' => $newPlan->id,
                 'old_plan_name' => $oldPlanName,
@@ -613,6 +622,231 @@ class LicenseAuditService
         }
 
         return $result;
+    }
+
+    /**
+     * Settle (full or partial) a CREDIT license extension/upgrade against a Platform Payment Account.
+     */
+    public function settleCreditExtension(LicenseExtensionLog $log, array $payload, User $admin): array
+    {
+        if (strtolower((string) $log->billing_status) !== 'credit') {
+            throw new InvalidArgumentException('Only credit billing records can be settled.');
+        }
+
+        $account = PlatformPaymentAccount::find($payload['platform_payment_account_id'] ?? null);
+        if (!$account || !$account->is_active) {
+            throw new InvalidArgumentException('Please select an active Platform Payment Account.');
+        }
+
+        $totalBilled = round(max(0.0, (float) ($log->amount ?? 0)), 2);
+        $alreadyPaid = round(max(0.0, (float) ($log->paid_amount ?? 0)), 2);
+        $remaining = round(max(0.0, $totalBilled - $alreadyPaid), 2);
+
+        $payAmount = array_key_exists('amount', $payload) && $payload['amount'] !== null && $payload['amount'] !== ''
+            ? round((float) $payload['amount'], 2)
+            : $remaining;
+
+        if ($totalBilled > 0) {
+            if ($payAmount <= 0) {
+                throw new InvalidArgumentException('Payment amount must be greater than zero.');
+            }
+            if ($payAmount > ($remaining + 0.005)) {
+                throw new InvalidArgumentException("Payment amount (\${$payAmount}) cannot exceed remaining balance (\${$remaining}).");
+            }
+        } elseif ($payAmount < 0) {
+            throw new InvalidArgumentException('Payment amount cannot be negative.');
+        }
+
+        $paymentDate = !empty($payload['payment_date'])
+            ? Carbon::parse((string) $payload['payment_date'])
+            : now();
+        $reference = trim((string) ($payload['payment_reference'] ?? '')) ?: ('SETTLE-' . strtoupper(substr((string) $log->id, 0, 8)));
+        $note = trim((string) ($payload['notes'] ?? '')) ?: null;
+
+        return DB::transaction(function () use (
+            $log,
+            $account,
+            $admin,
+            $totalBilled,
+            $alreadyPaid,
+            $payAmount,
+            $paymentDate,
+            $reference,
+            $note
+        ) {
+            $newPaid = round($alreadyPaid + $payAmount, 2);
+            $fullySettled = $totalBilled <= 0 || $newPaid >= ($totalBilled - 0.005);
+
+            $updatedNotes = $log->notes;
+            if ($note) {
+                $prefix = $fullySettled ? '[Settled]' : '[Partial Payment]';
+                $entryLine = "{$prefix} \${$payAmount} via {$account->account_name} ({$reference}): {$note}";
+                $updatedNotes = $updatedNotes ? ($updatedNotes . "\n" . $entryLine) : $entryLine;
+            }
+
+            $log->update([
+                'paid_amount' => $totalBilled > 0 ? min($totalBilled, $newPaid) : $newPaid,
+                'billing_status' => $fullySettled ? 'paid' : 'credit',
+                'platform_payment_account_id' => $account->id,
+                'payment_reference' => $reference,
+                'settled_at' => $fullySettled ? $paymentDate : $log->settled_at,
+                'settled_by' => $fullySettled ? $admin->id : $log->settled_by,
+                'notes' => $updatedNotes,
+            ]);
+
+            $storeId = $log->store_id ?: ($log->license ? $this->resolvePrimaryStoreId($log->license) : null);
+
+            $payment = null;
+            if ($storeId) {
+                $payment = PlatformPayment::create([
+                    'store_id' => $storeId,
+                    'license_id' => $log->license_id,
+                    'license_extension_log_id' => $log->id,
+                    'platform_payment_account_id' => $account->id,
+                    'amount' => $payAmount,
+                    'status' => 'completed',
+                    'payment_method' => $account->account_name,
+                    'reference_number' => $reference,
+                    'notes' => $note ?: ($fullySettled ? 'Credit license settlement' : 'Partial credit license payment'),
+                ]);
+            }
+
+            AuditLog::create([
+                'admin_user_id' => $admin->id,
+                'action' => $fullySettled ? 'license_credit_settled' : 'license_credit_partial_payment',
+                'entity_type' => 'license',
+                'entity_id' => $log->license_id ?: $log->id,
+                'details' => [
+                    'license_extension_log_id' => $log->id,
+                    'store_id' => $storeId,
+                    'platform_payment_account_id' => $account->id,
+                    'platform_payment_account_name' => $account->account_name,
+                    'amount_paid' => $payAmount,
+                    'total_billed' => $totalBilled,
+                    'new_paid_total' => $newPaid,
+                    'remaining_balance' => round(max(0.0, $totalBilled - $newPaid), 2),
+                    'new_billing_status' => $fullySettled ? 'paid' : 'credit',
+                    'payment_reference' => $reference,
+                    'payment_date' => $paymentDate->toDateString(),
+                    'notes' => $note,
+                ],
+            ]);
+
+            return [
+                'log' => $log->fresh(),
+                'payment' => $payment,
+                'fully_settled' => $fullySettled,
+                'remaining_balance' => round(max(0.0, $totalBilled - $newPaid), 2),
+            ];
+        });
+    }
+
+    /**
+     * Build a complete per-license billing & payment statement.
+     */
+    public function getLicenseStatement(License $license): array
+    {
+        $license->loadMissing(['plans:id,name,price']);
+        $store = $license->store_id ? Store::find($license->store_id) : null;
+        if (!$store && $license->owner_user_id) {
+            $store = Store::where('owner_user_id', $license->owner_user_id)->first();
+        }
+        $owner = $license->owner_user_id ? User::find($license->owner_user_id) : null;
+
+        $accountsById = PlatformPaymentAccount::all()->keyBy('id');
+
+        $logs = LicenseExtensionLog::where('license_id', $license->id)
+            ->orderByDesc('created_at')
+            ->get();
+
+        $billingItems = $logs->map(function (LicenseExtensionLog $log) use ($accountsById) {
+            $amount = round((float) ($log->amount ?? 0), 2);
+            $paid = $log->billing_status === 'paid' && (float) ($log->paid_amount ?? 0) == 0 && $amount > 0
+                ? $amount
+                : round((float) ($log->paid_amount ?? 0), 2);
+            $remaining = $log->billing_status === 'credit'
+                ? round(max(0.0, $amount - $paid), 2)
+                : 0.0;
+            $acc = $log->platform_payment_account_id ? $accountsById->get($log->platform_payment_account_id) : null;
+
+            return [
+                'id' => $log->id,
+                'reference' => self::PAYMENT_REF_PREFIX . $log->id,
+                'date' => (string) $log->created_at,
+                'action_type' => $log->event_type ?: 'extension',
+                'billing_status' => $log->billing_status ?: 'paid',
+                'amount' => $amount,
+                'paid_amount' => $paid,
+                'remaining_balance' => $remaining,
+                'duration_label' => $log->duration_label ?: ($log->new_plan_name ?: '—'),
+                'old_expiry_date' => $this->formatDateValue($log->old_expiry_date),
+                'new_expiry_date' => $this->formatDateValue($log->new_expiry_date),
+                'payment_account_name' => $acc?->account_name,
+                'payment_reference' => $log->payment_reference,
+                'settled_at' => $log->settled_at ? (string) $log->settled_at : null,
+                'notes' => $log->notes,
+            ];
+        })->values();
+
+        $paymentsQuery = PlatformPayment::query();
+        $paymentsQuery->where(function ($q) use ($license, $store) {
+            $q->where('license_id', $license->id);
+            if ($store) {
+                $q->orWhere(function ($sub) use ($store) {
+                    $sub->whereNull('license_id')->where('store_id', $store->id);
+                });
+            }
+        });
+        $payments = $paymentsQuery->orderByDesc('created_at')->get()->map(function (PlatformPayment $pp) use ($accountsById) {
+            $acc = $pp->platform_payment_account_id ? $accountsById->get($pp->platform_payment_account_id) : null;
+            return [
+                'id' => $pp->id,
+                'reference' => $pp->reference_number ?: $pp->id,
+                'date' => (string) $pp->created_at,
+                'amount' => round((float) ($pp->amount ?? 0), 2),
+                'status' => $pp->status ?: 'completed',
+                'payment_method' => $pp->payment_method ?: ($acc?->account_name ?? '—'),
+                'account_name' => $acc?->account_name ?? $pp->payment_method ?? '—',
+                'account_type' => $acc?->account_type ?? null,
+                'notes' => $pp->notes,
+            ];
+        })->values();
+
+        $totalBilled = round((float) $billingItems->sum('amount'), 2);
+        $totalPaidFromBilling = round((float) $billingItems->sum('paid_amount'), 2);
+        $remainingBalance = round((float) $billingItems->sum('remaining_balance'), 2);
+
+        $expiryStr = $this->formatDateValue($license->getRawOriginal('expiry_date') ?? $license->expiry_date);
+        $isExpired = $expiryStr ? Carbon::parse($expiryStr)->lt(now()->startOfDay()) : false;
+
+        return [
+            'license' => [
+                'id' => $license->id,
+                'license_key' => $license->license_key,
+                'status' => $license->status,
+                'effective_status' => $isExpired ? 'expired' : ($license->status ?: 'active'),
+                'issued_at' => (string) $license->created_at,
+                'expiry_date' => $expiryStr,
+                'max_stores' => (int) ($license->max_stores ?? 1),
+                'store_name' => $store?->store_name ?? '—',
+                'business_type' => $store?->business_type ?? '—',
+                'owner_name' => $owner ? ($owner->full_name ?: ($owner->name ?: $owner->email)) : '—',
+                'owner_email' => $owner?->email ?? '—',
+                'owner_phone' => $owner?->phone ?? '—',
+                'plan_name' => $license->plans?->name ?? '—',
+                'plan_price' => (float) ($license->plans?->price ?? 0),
+                'billing_cycle' => '—',
+            ],
+            'summary' => [
+                'total_billed' => $totalBilled,
+                'total_paid' => $totalPaidFromBilling,
+                'remaining_balance' => $remainingBalance,
+                'payments_count' => $payments->count(),
+                'extensions_count' => $billingItems->count(),
+            ],
+            'billing_items' => $billingItems,
+            'payments' => $payments,
+        ];
     }
 
     protected function formatDateValue(mixed $value): ?string

@@ -63,6 +63,14 @@ class StoreAccessHelper
             $activeStore = Store::find($storeId);
         }
 
+        // 1b. Restore user's persisted last_active_store_id (e.g. after logout/login)
+        if (!$activeStore && !empty($user->last_active_store_id)) {
+            $lastId = (string) $user->last_active_store_id;
+            if (in_array($lastId, $allowedStoreIds, true) || !empty($ctx['is_admin'])) {
+                $activeStore = Store::find($lastId);
+            }
+        }
+
         // 2. Fallback to assigned store
         if (!$activeStore && !empty($ctx['assigned_store_id'])) {
             $activeStore = Store::find($ctx['assigned_store_id']);
