@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, ReactNode, useRef } from 'react';
 import { router } from '@inertiajs/react';
 import { toast } from 'sonner';
+import { filterCartForStore, loadStoreCart, saveStoreCart, clearAllStoreCarts } from '@/lib/pos-cart-isolation';
 import { api as apiClient, isAuthGuestPath } from '@/api';
 import { normalizeEmail } from '@/lib/validation';
 import { extractPharmacyInvoiceNumber } from '@/lib/accounting';
@@ -84,6 +85,7 @@ interface AppState {
   returns: Return[];
   stockTransfers: StockTransfer[];
   cart: CartItem[];
+  cartsByStore: Record<string, CartItem[]>;
   staffAccounts: StaffAccount[];
   licenseStatus: LicenseInfo | null;
   storeFeatures: StoreFeatures;
@@ -132,7 +134,7 @@ interface AppContextType extends Omit<AppState, 'session'> {
   updateCartUnit: (itemId: string, unitType: 'retail' | 'wholesale') => void;
   updateCartPrice: (itemId: string, newPrice: number) => void;
   clearCart: () => void;
-  completeSale: (saleType: 'cash' | 'credit' | 'mixed', customerId: string | null, paidAmount: number, paymentAccountId: string | null, paymentMethod?: string, paymentSplits?: PaymentSplit[]) => Promise<Sale | null>;
+  completeSale: (saleType: 'cash' | 'credit' | 'mixed', customerId: string | null, paidAmount: number, paymentAccountId: string | null, paymentMethod?: string, paymentSplits?: PaymentSplit[], options?: { allowBelowCost?: boolean; idempotencyKey?: string }) => Promise<Sale | null>;
   recordPayment: (payment: Omit<Payment, 'id' | 'created_at'>, specificDebtId?: string) => Promise<void>;
   recordReturn: (saleId: string, items: { item_id: string; sale_item_id: string; quantity: number; amount: number }[], refundMethod: string, paymentAccountId?: string) => Promise<void>;
   addStore: (store: Omit<Store, 'id' | 'created_at'>) => Promise<Store | null>;
@@ -294,6 +296,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const [state, setState] = useState<AppState>(() => {
     const init = getInitialInertiaContext();
+    const initialCart = init.currentStore ? loadStoreCart(init.currentStore.id) : [];
     return {
       session: init.session,
       profile: init.profile,
@@ -313,7 +316,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       payments: [],
       returns: [],
       stockTransfers: [],
-      cart: [],
+      cart: initialCart,
+      cartsByStore: init.currentStore ? { [init.currentStore.id]: initialCart } : {},
       staffAccounts: [],
       licenseStatus: null,
       storeFeatures: {},
@@ -330,7 +334,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   });
 
-  const currency = state.currentStore?.currency || 'KSh';
+  const currency = '$';
   const formatCurrency = useCallback((amount: number | string) => {
     const num = typeof amount === 'string' ? parseFloat(amount) : amount;
     const validNum = isNaN(num) ? 0 : num;
@@ -504,15 +508,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
         } catch (_) {}
       }
 
-      setState(prev => ({
-        ...prev,
-        session,
-        profile: profile as unknown as Profile,
-        stores: storeList,
-        currentStore,
-        isAuthenticated: true,
-        loading: false,
-      }));
+      setState(prev => {
+        const nextCart = currentStore ? loadStoreCart(currentStore.id) : [];
+        return {
+          ...prev,
+          session,
+          profile: profile as unknown as Profile,
+          stores: storeList,
+          currentStore,
+          cart: nextCart,
+          cartsByStore: currentStore ? { ...prev.cartsByStore, [currentStore.id]: nextCart } : prev.cartsByStore,
+          isAuthenticated: true,
+          loading: false,
+        };
+      });
 
       if (currentStore) {
         loadStoreData(currentStore.id);
@@ -647,6 +656,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         localStorage.removeItem('currentStoreId');
         localStorage.removeItem('cached_stores');
         localStorage.removeItem('cached_auth_user');
+        clearAllStoreCarts();
       } catch (_) {}
     }
     if (typeof document !== 'undefined') {
@@ -691,12 +701,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
       } catch (_) {}
     }
-    setState(prev => ({
-      ...prev,
-      currentStore: normalized,
-      licenseStatus: null,
-      storeFeatures: {},
-    }));
+    setState(prev => {
+      const prevStoreId = prev.currentStore?.id;
+      const savedMap = prevStoreId
+        ? saveStoreCart(prevStoreId, prev.cart)
+        : prev.cartsByStore;
+      const nextCart = filterCartForStore(
+        savedMap[normalized.id] ?? loadStoreCart(normalized.id),
+        normalized.id
+      );
+      return {
+        ...prev,
+        currentStore: normalized,
+        cart: nextCart,
+        cartsByStore: { ...savedMap, [normalized.id]: nextCart },
+        licenseStatus: null,
+        storeFeatures: {},
+      };
+    });
     loadStoreData(normalized.id);
   }, [loadStoreData]);
 
@@ -1017,13 +1039,46 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [state.currentStore, loadStoreData]);
 
-  // Cart operations (local only)
+  const resolveTieredUnitPrice = (
+    item: Item,
+    qty: number,
+    unitType: 'retail' | 'wholesale',
+    factor: number
+  ): { unitPrice: number; appliedBulkTier: number | null } => {
+    const basePrice = unitType === 'wholesale' && item.wholesale_unit
+      ? (item.wholesale_price !== null && item.wholesale_price !== undefined && Number(item.wholesale_price) > 0
+          ? Number(item.wholesale_price)
+          : Number(((Number(item.retail_price ?? item.sell_price) || 0) * factor).toFixed(2)))
+      : Number(item.retail_price ?? item.sell_price ?? 0);
+
+    const tiers = Array.isArray(item.bulk_pricing_tiers) ? item.bulk_pricing_tiers : [];
+    const matching = tiers
+      .filter(t => (t.unit_type || 'retail') === unitType && Number(t.min_qty) > 0 && qty >= Number(t.min_qty))
+      .sort((a, b) => Number(b.min_qty) - Number(a.min_qty));
+
+    if (matching.length > 0) {
+      return {
+        unitPrice: Number(matching[0].price),
+        appliedBulkTier: Number(matching[0].min_qty),
+      };
+    }
+    return { unitPrice: basePrice, appliedBulkTier: null };
+  };
+
+  // Cart operations (strictly isolated per store_id)
   const addToCart = useCallback((item: Item, qty: number, unitType?: 'retail' | 'wholesale') => {
     setState(prev => {
+      const storeId = prev.currentStore?.id;
+      if (storeId && item.store_id && item.store_id !== storeId) {
+        toast.error('Cannot add an item from a different store to the current order.');
+        return prev;
+      }
+      const scopedCart = storeId ? filterCartForStore(prev.cart, storeId) : prev.cart;
       const isGroceryMode = prev.currentStore?.business_type === 'grocery_bulk';
       const allowDecimals = isGroceryMode && Boolean(item.allow_decimal_qty);
-      const existing = prev.cart.find(c => c.item.id === item.id);
-      const activeUnitType: 'retail' | 'wholesale' = isGroceryMode
+      const existing = scopedCart.find(c => c.item.id === item.id);
+      const canWholesale = Boolean(item.wholesale_unit) && Number(item.conversion_factor || 1) > 0;
+      const activeUnitType: 'retail' | 'wholesale' = canWholesale
         ? (unitType || existing?.unit_type || 'retail')
         : 'retail';
 
@@ -1033,11 +1088,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const unitName = activeUnitType === 'wholesale' && item.wholesale_unit
         ? item.wholesale_unit
         : (item.base_unit || 'Piece');
-      const defaultUnitPrice = activeUnitType === 'wholesale' && item.wholesale_unit
-        ? (item.wholesale_price !== null && item.wholesale_price !== undefined && Number(item.wholesale_price) > 0
-            ? Number(item.wholesale_price)
-            : Number(((Number(item.retail_price ?? item.sell_price) || 0) * factor).toFixed(2)))
-        : Number(item.retail_price ?? item.sell_price ?? 0);
 
       const currentQty = existing ? Number(existing.quantity) : 0;
       const rawNextQty = currentQty + Number(qty);
@@ -1051,44 +1101,54 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return prev;
       }
 
-      const activeUnitPrice = existing?.unit_price !== undefined && (!unitType || unitType === existing.unit_type)
+      const unitChanged = Boolean(existing && unitType && unitType !== existing.unit_type);
+      const { unitPrice: tieredPrice, appliedBulkTier } = resolveTieredUnitPrice(item, nextQty, activeUnitType, factor);
+      const activeUnitPrice = existing?.manual_price && !unitChanged
         ? Number(existing.unit_price)
-        : defaultUnitPrice;
+        : tieredPrice;
       const lineTotal = Number((nextQty * activeUnitPrice).toFixed(2));
 
       if (existing) {
+        const nextCart = scopedCart.map(c => c.item.id === item.id
+          ? {
+              ...c,
+              quantity: nextQty,
+              unit_type: activeUnitType,
+              unit_name: unitName,
+              unit_price: activeUnitPrice,
+              conversion_factor: factor,
+              base_quantity: baseQtyNeeded,
+              applied_bulk_tier: existing.manual_price && !unitChanged ? null : appliedBulkTier,
+              manual_price: unitChanged ? false : existing.manual_price,
+              line_total: lineTotal,
+            }
+          : c
+        );
         return {
           ...prev,
-          cart: prev.cart.map(c => c.item.id === item.id
-            ? {
-                ...c,
-                quantity: nextQty,
-                unit_type: activeUnitType,
-                unit_name: unitName,
-                unit_price: activeUnitPrice,
-                conversion_factor: factor,
-                base_quantity: baseQtyNeeded,
-                line_total: lineTotal,
-              }
-            : c
-          ),
+          cart: nextCart,
+          cartsByStore: saveStoreCart(storeId, nextCart),
         };
       }
+      const nextCart = [
+        ...scopedCart,
+        {
+          item,
+          quantity: nextQty,
+          unit_type: activeUnitType,
+          unit_name: unitName,
+          unit_price: activeUnitPrice,
+          conversion_factor: factor,
+          base_quantity: baseQtyNeeded,
+          applied_bulk_tier: appliedBulkTier,
+          manual_price: false,
+          line_total: lineTotal,
+        },
+      ];
       return {
         ...prev,
-        cart: [
-          ...prev.cart,
-          {
-            item,
-            quantity: nextQty,
-            unit_type: activeUnitType,
-            unit_name: unitName,
-            unit_price: activeUnitPrice,
-            conversion_factor: factor,
-            base_quantity: baseQtyNeeded,
-            line_total: lineTotal,
-          },
-        ],
+        cart: nextCart,
+        cartsByStore: saveStoreCart(storeId, nextCart),
       };
     });
   }, []);
@@ -1104,20 +1164,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (nextQty > 0) {
         const factor = existing.unit_type === 'wholesale' ? (Number(existing.conversion_factor || existing.item.conversion_factor) || 1) : 1;
         const unitPrice = Number(existing.unit_price ?? existing.item.sell_price ?? 0);
+        const nextCart = prev.cart.map(c => c.item.id === itemId
+          ? {
+              ...c,
+              quantity: nextQty,
+              base_quantity: Number((nextQty * factor).toFixed(3)),
+              line_total: Number((nextQty * unitPrice).toFixed(2)),
+            }
+          : c
+        );
         return {
           ...prev,
-          cart: prev.cart.map(c => c.item.id === itemId
-            ? {
-                ...c,
-                quantity: nextQty,
-                base_quantity: Number((nextQty * factor).toFixed(3)),
-                line_total: Number((nextQty * unitPrice).toFixed(2)),
-              }
-            : c
-          ),
+          cart: nextCart,
+          cartsByStore: saveStoreCart(prev.currentStore?.id, nextCart),
         };
       }
-      return { ...prev, cart: prev.cart.filter(c => c.item.id !== itemId) };
+      const nextCart = prev.cart.filter(c => c.item.id !== itemId);
+      return { ...prev, cart: nextCart, cartsByStore: saveStoreCart(prev.currentStore?.id, nextCart) };
     });
   }, []);
 
@@ -1126,7 +1189,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const existing = prev.cart.find(c => c.item.id === itemId);
       if (!existing) return prev;
       if (isNaN(newQty) || newQty <= 0) {
-        return { ...prev, cart: prev.cart.filter(c => c.item.id !== itemId) };
+        const nextCart = prev.cart.filter(c => c.item.id !== itemId);
+        return { ...prev, cart: nextCart, cartsByStore: saveStoreCart(prev.currentStore?.id, nextCart) };
       }
       const isGroceryMode = prev.currentStore?.business_type === 'grocery_bulk';
       const allowDecimals = isGroceryMode && Boolean(existing.item.allow_decimal_qty);
@@ -1141,18 +1205,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return prev;
       }
 
-      const unitPrice = Number(existing.unit_price ?? existing.item.sell_price ?? 0);
+      const { unitPrice: tieredPrice, appliedBulkTier } = resolveTieredUnitPrice(
+        existing.item,
+        normalizedQty,
+        existing.unit_type === 'wholesale' ? 'wholesale' : 'retail',
+        factor
+      );
+      const unitPrice = existing.manual_price ? Number(existing.unit_price ?? existing.item.sell_price ?? 0) : tieredPrice;
+      const nextCart = prev.cart.map(c => c.item.id === itemId
+        ? {
+            ...c,
+            quantity: normalizedQty,
+            unit_price: unitPrice,
+            applied_bulk_tier: existing.manual_price ? null : appliedBulkTier,
+            base_quantity: baseQtyNeeded,
+            line_total: Number((normalizedQty * unitPrice).toFixed(2)),
+          }
+        : c
+      );
       return {
         ...prev,
-        cart: prev.cart.map(c => c.item.id === itemId
-          ? {
-              ...c,
-              quantity: normalizedQty,
-              base_quantity: baseQtyNeeded,
-              line_total: Number((normalizedQty * unitPrice).toFixed(2)),
-            }
-          : c
-        ),
+        cart: nextCart,
+        cartsByStore: saveStoreCart(prev.currentStore?.id, nextCart),
       };
     });
   }, []);
@@ -1168,11 +1242,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const unitName = unitType === 'wholesale' && item.wholesale_unit
         ? item.wholesale_unit
         : (item.base_unit || 'Piece');
-      const unitPrice = unitType === 'wholesale' && item.wholesale_unit
-        ? (item.wholesale_price !== null && item.wholesale_price !== undefined && Number(item.wholesale_price) > 0
-            ? Number(item.wholesale_price)
-            : Number(((Number(item.retail_price ?? item.sell_price) || 0) * factor).toFixed(2)))
-        : Number(item.retail_price ?? item.sell_price ?? 0);
+      const { unitPrice, appliedBulkTier } = resolveTieredUnitPrice(item, existing.quantity, unitType, factor);
 
       const baseQtyNeeded = Number((existing.quantity * factor).toFixed(3));
       if (!isServiceItem(item) && baseQtyNeeded > Number(item.quantity)) {
@@ -1180,39 +1250,51 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return prev;
       }
 
+      const nextCart = prev.cart.map(c => c.item.id === itemId
+        ? {
+            ...c,
+            unit_type: unitType,
+            unit_name: unitName,
+            unit_price: unitPrice,
+            conversion_factor: factor,
+            base_quantity: baseQtyNeeded,
+            applied_bulk_tier: appliedBulkTier,
+            manual_price: false,
+            line_total: Number((c.quantity * unitPrice).toFixed(2)),
+          }
+        : c
+      );
       return {
         ...prev,
-        cart: prev.cart.map(c => c.item.id === itemId
-          ? {
-              ...c,
-              unit_type: unitType,
-              unit_name: unitName,
-              unit_price: unitPrice,
-              conversion_factor: factor,
-              base_quantity: baseQtyNeeded,
-              line_total: Number((c.quantity * unitPrice).toFixed(2)),
-            }
-          : c
-        ),
+        cart: nextCart,
+        cartsByStore: saveStoreCart(prev.currentStore?.id, nextCart),
       };
     });
   }, []);
 
   const clearCart = useCallback(() => {
-    setState(prev => ({ ...prev, cart: [] }));
-  }, []);
-
-  const updateCartPrice = useCallback((itemId: string, newPrice: number) => {
     setState(prev => ({
       ...prev,
-      cart: prev.cart.map(c => c.item.id === itemId
-        ? { ...c, unit_price: newPrice, item: { ...c.item, sell_price: newPrice }, line_total: Number((c.quantity * newPrice).toFixed(2)) }
-        : c
-      ),
+      cart: [],
+      cartsByStore: saveStoreCart(prev.currentStore?.id, []),
     }));
   }, []);
 
-  const completeSale = useCallback(async (saleType: 'cash' | 'credit' | 'mixed', customerId: string | null, paidAmount: number, paymentAccountId: string | null, paymentMethod?: string, paymentSplits?: PaymentSplit[]) => {
+  const updateCartPrice = useCallback((itemId: string, newPrice: number) => {
+    setState(prev => {
+      const nextCart = prev.cart.map(c => c.item.id === itemId
+        ? { ...c, unit_price: newPrice, manual_price: true, applied_bulk_tier: null, item: { ...c.item, sell_price: newPrice }, line_total: Number((c.quantity * newPrice).toFixed(2)) }
+        : c
+      );
+      return {
+        ...prev,
+        cart: nextCart,
+        cartsByStore: saveStoreCart(prev.currentStore?.id, nextCart),
+      };
+    });
+  }, []);
+
+  const completeSale = useCallback(async (saleType: 'cash' | 'credit' | 'mixed', customerId: string | null, paidAmount: number, paymentAccountId: string | null, paymentMethod?: string, paymentSplits?: PaymentSplit[], options?: { allowBelowCost?: boolean; idempotencyKey?: string }) => {
     if (isCompletingSaleRef.current) {
       console.warn("Sale completion already in progress, blocking duplicate execution");
       return null;
@@ -1223,15 +1305,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const subtotal = state.cart.reduce((sum, c) => sum + c.line_total, 0);
       if (subtotal === 0) return null;
 
-      // Backend constraint: Prevent checkout if any item's selling price is less than its cost price
-      const invalidItem = state.cart.find(c => {
-        const factor = c.unit_type === 'wholesale' ? (Number(c.conversion_factor || c.item.conversion_factor) || 1) : 1;
-        const effectiveUnitPrice = Number(c.unit_price ?? c.item.sell_price ?? 0);
-        const effectiveCostPrice = Number(c.item.cost_price || 0) * factor;
-        return effectiveUnitPrice < effectiveCostPrice;
-      });
-      if (invalidItem) {
-        throw new Error(`Transaction rejected: Selling price for ${invalidItem.item.name} is less than its cost price.`);
+      // Backend constraint: Prevent checkout if any item's selling price is less than its cost price unless explicitly overridden
+      if (!options?.allowBelowCost) {
+        const invalidItem = state.cart.find(c => {
+          const factor = c.unit_type === 'wholesale' ? (Number(c.conversion_factor || c.item.conversion_factor) || 1) : 1;
+          const effectiveUnitPrice = Number(c.unit_price ?? c.item.sell_price ?? 0);
+          const effectiveCostPrice = Number(c.item.cost_price || 0) * factor;
+          return effectiveUnitPrice < effectiveCostPrice;
+        });
+        if (invalidItem) {
+          throw new Error(`Transaction rejected: Selling price for ${invalidItem.item.name} is less than its cost price.`);
+        }
       }
 
       const storeTaxRate = state.currentStore?.tax_enabled ? (state.currentStore.tax_rate || 0) : 0;
@@ -1259,12 +1343,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
         throw new Error("No active store selected.");
       }
 
-      const { data: saleData, error: saleError } = await apiClient.from('sales').insert({
+      const scopedCart = filterCartForStore(state.cart, storeId);
+      if (scopedCart.length !== state.cart.length) {
+        throw new Error("Cross-store items detected in cart. Cart has been isolated to the active store—please review and retry.");
+      }
+
+      const payloadItems = scopedCart.map(c => {
+        const unitType: 'retail' | 'wholesale' = c.unit_type === 'wholesale' && c.item.wholesale_unit ? 'wholesale' : 'retail';
+        return {
+          item_id: c.item.id,
+          quantity: Number(Number(c.quantity).toFixed(3)) || 1,
+          unit_type: unitType,
+          unit_name: c.unit_name || (unitType === 'wholesale' ? c.item.wholesale_unit : (c.item.base_unit || 'Piece')),
+          unit_price: Number(c.unit_price ?? c.item.sell_price ?? 0),
+        };
+      });
+
+      const hasWholesaleLine = payloadItems.some(i => i.unit_type === 'wholesale');
+      const hasRetailLine = payloadItems.some(i => i.unit_type === 'retail');
+      const pricingTier: 'retail' | 'wholesale' | 'mixed' =
+        hasWholesaleLine && hasRetailLine ? 'mixed' : (hasWholesaleLine ? 'wholesale' : 'retail');
+
+      const idemKey = options?.idempotencyKey || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `idem-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+      const checkoutPayload = {
         store_id: storeId,
         receipt_no: receiptNo,
+        idempotency_key: idemKey,
+        allow_below_cost: Boolean(options?.allowBelowCost),
         customer_id: customerId || null,
-        staff_user_id: userId,
         sale_type: saleType,
+        pricing_tier: pricingTier,
         subtotal,
         discount: 0,
         tax,
@@ -1272,116 +1380,103 @@ export function AppProvider({ children }: { children: ReactNode }) {
         total,
         paid_amount: paidAmount,
         outstanding_amount: outstanding,
-        status: 'completed',
         payment_account_id: paymentAccountId || null,
+        payment_method: paymentMethod || (saleType === 'cash' ? 'cash' : (outstanding > 0 ? 'partial_cash' : 'split_payment')),
         payment_splits: paymentSplits && paymentSplits.length > 0 ? paymentSplits : null,
-      } as any).select().single();
+        items: payloadItems,
+      };
 
-      if (saleError || !saleData) {
-        console.error("Sale insertion error:", saleError);
-        throw new Error(saleError?.message || "Failed to record sale in database");
-      }
-      const sale = saleData as unknown as Sale;
-
-      const saleItemsData = state.cart.map(c => {
-        const factor = c.unit_type === 'wholesale' ? (Number(c.conversion_factor || c.item.conversion_factor) || 1) : 1;
-        const effectiveUnitPrice = Number(c.unit_price ?? c.item.sell_price ?? 0);
-        const effectiveCostPrice = Number(((Number(c.item.cost_price) || 0) * factor).toFixed(2));
-        const unitLabel = c.unit_type === 'wholesale' && c.item.wholesale_unit
-          ? ` [${c.item.wholesale_unit}]`
-          : (state.currentStore?.business_type === 'grocery_bulk' && c.item.base_unit && c.item.base_unit !== 'Piece' ? ` [${c.item.base_unit}]` : '');
-        return {
-          sale_id: saleData.id,
-          item_id: c.item.id,
-          item_name: `${c.item.name}${unitLabel}`,
-          quantity: Number(Number(c.quantity).toFixed(3)) || 1,
-          cost_price: effectiveCostPrice,
-          sell_price: effectiveUnitPrice,
-          line_total: Number(Number(c.line_total).toFixed(2)) || 0,
-        };
-      });
-      const { error: itemsError } = await apiClient.from('sale_items').insert(saleItemsData as any);
-      if (itemsError) {
-        console.error("Sale items insertion error:", itemsError);
-        throw new Error(itemsError.message || "Failed to record sale items in database");
-      }
-
-      await Promise.all(
-        state.cart
-          .filter(c => !isServiceItem(c.item))
-          .map(c => {
-            const factor = c.unit_type === 'wholesale' ? (Number(c.conversion_factor || c.item.conversion_factor) || 1) : 1;
-            const deductedBaseQty = Number((Number(c.quantity) * factor).toFixed(3));
-            const newQty = Math.max(0, Number((Number(c.item.quantity) - deductedBaseQty).toFixed(3)));
-            return apiClient.from('items').update({ quantity: newQty } as any).eq('id', c.item.id);
-          })
-      );
-
-      const insertedPayments: Payment[] = [];
-      if (paymentSplits && paymentSplits.length > 0) {
-        const splitResults = await Promise.all(
-          paymentSplits
-            .filter(sp => Number(sp.amount) > 0)
-            .map(async (sp) => {
-              const paymentPayload = {
-                store_id: storeId,
-                sale_id: sale.id,
-                customer_id: customerId || null,
-                payment_type: 'sale',
-                direction: 'in',
-                method: sp.method || 'cash',
-                payment_account_id: sp.payment_account_id || null,
-                amount: Number(sp.amount),
-                reference: receiptNo,
-                created_by: userId,
-              };
-              const { data: pData, error: pError } = await apiClient.from('payments').insert(paymentPayload as any).select().single();
-              if (pError) console.error("Split payment record error:", pError);
-              return (pData || paymentPayload) as unknown as Payment;
-            })
-        );
-        insertedPayments.push(...splitResults);
-      } else if (paidAmount > 0) {
-        const paymentPayload = {
+      const commitLocalOfflineSale = async (): Promise<Sale> => {
+        const offlineSaleId = `offline_sale_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const nowIso = new Date().toISOString();
+        const offlineSale: Sale = {
+          id: offlineSaleId,
           store_id: storeId,
-          sale_id: sale.id,
+          receipt_no: receiptNo,
           customer_id: customerId || null,
-          payment_type: 'sale',
-          direction: 'in',
-          method: paymentMethod || (saleType === 'cash' ? 'cash' : (outstanding > 0 ? 'partial_cash' : 'split_payment')),
+          staff_user_id: userId,
+          sale_type: saleType,
+          pricing_tier: pricingTier,
+          subtotal,
+          discount: 0,
+          tax,
+          tax_rate: storeTaxRate,
+          total,
+          paid_amount: paidAmount,
+          outstanding_amount: outstanding,
+          status: 'completed',
           payment_account_id: paymentAccountId || null,
-          amount: paidAmount,
-          reference: receiptNo,
-          created_by: userId,
+          payment_splits: paymentSplits && paymentSplits.length > 0 ? paymentSplits : null,
+          sold_at: nowIso,
         };
-        const { data: pData, error: pError } = await apiClient.from('payments').insert(paymentPayload as any).select().single();
-        if (pError) console.error("Payment record error:", pError);
-        insertedPayments.push((pData || paymentPayload) as unknown as Payment);
+        await enqueueSyncItem({
+          store_id: storeId,
+          table: 'sales',
+          action: 'custom_post',
+          url: '/api/rest/v1/complete-sale',
+          method: 'POST',
+          payload: checkoutPayload,
+        });
+        setState(prev => ({
+          ...prev,
+          cart: [],
+          cartsByStore: saveStoreCart(storeId, []),
+          sales: [offlineSale, ...prev.sales],
+          items: prev.items.map(it => {
+            const cartItem = scopedCart.find(ci => ci.item.id === it.id);
+            if (cartItem && !isServiceItem(it)) {
+              const factor = cartItem.unit_type === 'wholesale' ? (Number(cartItem.conversion_factor || cartItem.item.conversion_factor) || 1) : 1;
+              const deductedBaseQty = Number((Number(cartItem.quantity) * factor).toFixed(3));
+              return { ...it, quantity: Math.max(0, Number((Number(it.quantity) - deductedBaseQty).toFixed(3))) };
+            }
+            return it;
+          }),
+        }));
+        toast.info('Offline mode: Sale queued and will sync automatically when online.');
+        return offlineSale;
+      };
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return await commitLocalOfflineSale();
       }
 
-      let debtRecord: CustomerDebt | null = null;
-      if (outstanding > 0 && customerId) {
-        const customer = state.customers.find(c => c.id === customerId);
-        const debtPayload = {
-          store_id: storeId,
-          customer_id: customerId,
-          customer_name: customer?.name || '',
-          sale_id: sale.id,
-          original_amount: outstanding,
-          balance_amount: outstanding,
-          status: 'open',
-          notes: 'POS Sale Credit',
-        };
-        const { data: dData, error: dError } = await apiClient.from('customer_debts').insert(debtPayload as any).select().single();
-        if (dError) console.error("Customer debt record error:", dError);
-        debtRecord = (dData || debtPayload) as unknown as CustomerDebt;
+      let res: Response;
+      try {
+        res = await fetch('/api/rest/v1/complete-sale', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            'X-Idempotency-Key': idemKey,
+            'X-XSRF-TOKEN': getCsrfToken(),
+          },
+          body: JSON.stringify(checkoutPayload),
+        });
+      } catch (networkErr) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          return await commitLocalOfflineSale();
+        }
+        throw networkErr;
       }
+
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.sale) {
+        throw new Error(json?.message || json?.error || 'Failed to complete sale.');
+      }
+
+      const sale = json.sale as Sale;
+      const insertedSaleItems = Array.isArray(json.sale_items) ? (json.sale_items as SaleItem[]) : [];
+      const insertedPayments = Array.isArray(json.payments) ? (json.payments as Payment[]) : [];
+      const debtRecord = (json.debt || null) as CustomerDebt | null;
 
       setState(prev => ({
         ...prev,
         cart: [],
+        cartsByStore: saveStoreCart(storeId, []),
         sales: [sale, ...prev.sales.filter(s => s.id !== sale.id)],
-        saleItems: [...saleItemsData.map((si, idx) => ({ ...si, id: `si-${Date.now()}-${idx}` } as unknown as SaleItem)), ...prev.saleItems],
+        saleItems: [...insertedSaleItems, ...prev.saleItems],
         payments: insertedPayments.length > 0 ? [...insertedPayments, ...prev.payments] : prev.payments,
         customerDebts: debtRecord ? [debtRecord, ...prev.customerDebts] : prev.customerDebts,
         items: prev.items.map(it => {
@@ -1436,6 +1531,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const { data: debts } = await apiClient
             .from('customer_debts')
             .select('*')
+            .eq('store_id', payment.store_id)
             .eq('customer_id', payment.customer_id)
             .neq('status', 'paid')
             .order('created_at', { ascending: true });

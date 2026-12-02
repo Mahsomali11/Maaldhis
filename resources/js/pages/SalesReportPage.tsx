@@ -39,6 +39,7 @@ export default function SalesReportPage() {
   const activeStoreId = currentStore?.id || pageProps?.activeStore?.id || '';
   const [tab, setTab] = useState<'today' | 'month' | 'all'>('today');
   const [selectedAccountId, setSelectedAccountId] = useState<string | 'all'>('all');
+  const [pricingTierFilter, setPricingTierFilter] = useState<'all' | 'retail' | 'wholesale' | 'mixed'>('all');
   const [paymentAccounts, setPaymentAccounts] = useState<PaymentAccount[]>([]);
   const [selectedReceipt, setSelectedReceipt] = useState<any | null>(null);
   const [visibleCount, setVisibleCount] = useState<number>(50);
@@ -302,8 +303,20 @@ export default function SalesReportPage() {
     return map;
   }, [customerDebts]);
 
+  const getSalePricingTier = useCallback((sale: any): 'retail' | 'wholesale' | 'mixed' => {
+    if (sale.pricing_tier === 'wholesale' || sale.pricing_tier === 'mixed' || sale.pricing_tier === 'retail') {
+      return sale.pricing_tier;
+    }
+    const items = saleItemsBySaleId.get(sale.id) || [];
+    const hasWholesale = items.some((si: any) => si.unit_type === 'wholesale');
+    const hasRetail = items.some((si: any) => !si.unit_type || si.unit_type === 'retail');
+    if (hasWholesale && hasRetail) return 'mixed';
+    if (hasWholesale) return 'wholesale';
+    return 'retail';
+  }, [saleItemsBySaleId]);
+
   // 1. Filter Sales strictly for the current store, completed (non-voided), and matching the date range
-  const filteredSales = useMemo(() => {
+  const baseFilteredSales = useMemo(() => {
     return unifiedSales.filter((s: any) => {
       if (s.store_id !== activeStoreId || s.status === 'voided') return false;
       if (selectedAccountId !== 'all' && s.payment_account_id !== selectedAccountId) return false;
@@ -316,6 +329,11 @@ export default function SalesReportPage() {
       return true;
     });
   }, [unifiedSales, activeStoreId, selectedAccountId, tab, today, currentMonth, currentYear]);
+
+  const filteredSales = useMemo(() => {
+    if (pricingTierFilter === 'all') return baseFilteredSales;
+    return baseFilteredSales.filter((s: any) => getSalePricingTier(s) === pricingTierFilter);
+  }, [baseFilteredSales, pricingTierFilter, getSalePricingTier]);
 
   // Filter Operating Expenses for the same period
   const filteredExpenses = useMemo(() => {
@@ -502,6 +520,23 @@ export default function SalesReportPage() {
     }).filter(item => item.total > 0 || paymentAccounts.length <= 6);
   }, [paymentAccounts, filteredPayments]);
 
+  const tierBreakdown = useMemo(() => {
+    const stats = {
+      retail: { count: 0, revenue: 0, cogs: 0, profit: 0 },
+      wholesale: { count: 0, revenue: 0, cogs: 0, profit: 0 },
+      mixed: { count: 0, revenue: 0, cogs: 0, profit: 0 },
+    };
+    for (const s of baseFilteredSales) {
+      const tier = getSalePricingTier(s);
+      const f = getSaleFinancials(s);
+      stats[tier].count += 1;
+      stats[tier].revenue += f.saleRevenue;
+      stats[tier].cogs += f.saleCogs;
+      stats[tier].profit += f.saleProfit;
+    }
+    return stats;
+  }, [baseFilteredSales, getSalePricingTier, getSaleFinancials]);
+
   const dateDisplay = tab === 'today' ? now.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) : tab === 'month' ? now.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : 'All Time';
 
   const getAccountIcon = (type: string) => {
@@ -619,11 +654,64 @@ export default function SalesReportPage() {
             <CalendarDays size={20} className="text-primary" />
             <h2 className="text-base font-bold capitalize">{dateDisplay}</h2>
           </div>
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-primary/10 border border-primary/20 text-primary text-xs font-bold">
-            <CheckCircle2 size={14} />
-            <span>IFRS / GAAP Accrual Basis (Profit Recognized on Sale Date)</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 bg-card p-1 rounded-xl border border-border shadow-sm">
+              {(['all', 'retail', 'wholesale', 'mixed'] as const).map((tier) => (
+                <button
+                  key={tier}
+                  type="button"
+                  onClick={() => setPricingTierFilter(tier)}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold capitalize transition-all ${
+                    pricingTierFilter === tier
+                      ? 'bg-primary text-primary-foreground shadow-2xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {tier === 'all' ? 'All Tiers' : tier}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-primary/10 border border-primary/20 text-primary text-xs font-bold">
+              <CheckCircle2 size={14} />
+              <span>IFRS / GAAP Accrual Basis (Profit Recognized on Sale Date)</span>
+            </div>
           </div>
         </div>
+
+        {/* Retail vs Wholesale Channel Breakdown */}
+        {baseFilteredSales.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            {([
+              { key: 'retail' as const, label: 'Retail Sales', accent: 'text-emerald-600 dark:text-emerald-400', bg: 'bg-emerald-500/10 border-emerald-500/20' },
+              { key: 'wholesale' as const, label: 'Wholesale Sales', accent: 'text-indigo-600 dark:text-indigo-400', bg: 'bg-indigo-500/10 border-indigo-500/20' },
+              { key: 'mixed' as const, label: 'Mixed Tier Sales', accent: 'text-amber-600 dark:text-amber-400', bg: 'bg-amber-500/10 border-amber-500/20' },
+            ]).map((ch) => {
+              const s = tierBreakdown[ch.key];
+              const margin = s.revenue > 0 ? (s.profit / s.revenue) * 100 : 0;
+              return (
+                <button
+                  key={ch.key}
+                  type="button"
+                  onClick={() => setPricingTierFilter(pricingTierFilter === ch.key ? 'all' : ch.key)}
+                  className={`text-left p-4 rounded-2xl border bg-card shadow-sm transition-all hover:border-primary/40 ${
+                    pricingTierFilter === ch.key ? 'ring-2 ring-primary/30 border-primary' : 'border-border'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-xs font-bold text-muted-foreground">{ch.label}</span>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${ch.bg} ${ch.accent}`}>
+                      {s.count} {s.count === 1 ? 'sale' : 'sales'}
+                    </span>
+                  </div>
+                  <p className="text-xl font-black text-foreground">{formatCurrency(s.revenue)}</p>
+                  <p className="text-[11px] font-semibold text-muted-foreground mt-0.5">
+                    Profit: <span className={ch.accent}>{formatCurrency(s.profit)}</span> ({margin.toFixed(1)}% margin)
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {filteredSales.length === 0 && tab !== 'all' ? (
           <div className="bg-card rounded-2xl border border-border p-16 text-center shadow-sm flex flex-col items-center">
@@ -876,14 +964,30 @@ export default function SalesReportPage() {
                             </button>
                           </td>
                           <td className="px-5 py-4">
-                            <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold capitalize tracking-wider ${sale.sale_type === 'cash'
-                                ? 'bg-success/10 text-success border border-success/20'
-                                : sale.sale_type === 'mixed'
-                                  ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20'
-                                  : 'bg-primary/10 text-primary border border-primary/20'
-                              }`}>
-                              {sale.sale_type}
-                            </span>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold capitalize tracking-wider ${sale.sale_type === 'cash'
+                                  ? 'bg-success/10 text-success border border-success/20'
+                                  : sale.sale_type === 'mixed'
+                                    ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20'
+                                    : 'bg-primary/10 text-primary border border-primary/20'
+                                }`}>
+                                {sale.sale_type}
+                              </span>
+                              {(() => {
+                                const tier = getSalePricingTier(sale);
+                                return (
+                                  <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase ${
+                                    tier === 'wholesale'
+                                      ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400'
+                                      : tier === 'mixed'
+                                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                        : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                  }`}>
+                                    {tier}
+                                  </span>
+                                );
+                              })()}
+                            </div>
                           </td>
                           <td className="px-5 py-4 text-right text-xs font-bold text-foreground">
                             {formatCurrency(saleRevenue)}

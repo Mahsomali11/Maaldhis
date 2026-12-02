@@ -86,35 +86,56 @@ class ReturnController extends Controller
                 }
                 $validatedSubtotalReturn += $lineAmount;
 
+                $item = $itemsMap->get($i['item_id']);
+                $factor = 1.0;
+                if ($saleItem) {
+                    if (isset($saleItem->conversion_factor) && (float) $saleItem->conversion_factor > 0) {
+                        $factor = (float) $saleItem->conversion_factor;
+                    } elseif (isset($saleItem->deducted_base_quantity) && (float) $saleItem->quantity > 0) {
+                        $factor = (float) $saleItem->deducted_base_quantity / (float) $saleItem->quantity;
+                    } elseif ($item && !empty($item->wholesale_unit) && (float) ($item->conversion_factor ?? 1) > 1.0) {
+                        $suffix = '[' . trim((string) $item->wholesale_unit) . ']';
+                        if (str_ends_with(trim((string) ($saleItem->item_name ?? '')), $suffix)) {
+                            $factor = (float) $item->conversion_factor;
+                        }
+                    }
+                }
+                $restoredBaseQty = round($retQty * $factor, 3);
+
                 $returnItemRows[] = [
                     'id' => (string) Str::uuid(),
                     'return_id' => $returnId,
                     'sale_item_id' => $i['sale_item_id'],
                     'item_id' => $i['item_id'],
                     'quantity' => $retQty,
+                    'restored_base_quantity' => $restoredBaseQty,
                     'amount' => $lineAmount,
                     'created_at' => now(),
                     'updated_at' => now(),
                 ];
 
-                // Restore Inventory strictly for physical products
-                $item = $itemsMap->get($i['item_id']);
+                // Restore Inventory strictly for physical products (in exact base units)
                 if ($item && ($item->type ?? 'product') === 'product') {
                     DB::table('items')
                         ->where('id', $i['item_id'])
-                        ->increment('quantity', $retQty);
-                    $unitCost = (float) ($saleItem?->cost_price ?? $item->cost_price ?? 0);
+                        ->increment('quantity', $restoredBaseQty);
+                    $unitCost = (float) ($saleItem?->cost_price ?? ((float) ($item->cost_price ?? 0) * $factor));
                     $cogsReversal += round($unitCost * $retQty, 2);
                 }
 
-                // Adjust Sale Item
+                // Adjust Sale Item (including remaining deducted_base_quantity)
                 if ($saleItem) {
                     $newQty = max(0, round((float) $saleItem->quantity - $retQty, 3));
+                    $prevBaseQty = isset($saleItem->deducted_base_quantity)
+                        ? (float) $saleItem->deducted_base_quantity
+                        : round((float) $saleItem->quantity * $factor, 3);
+                    $newBaseQty = max(0, round($prevBaseQty - $restoredBaseQty, 3));
                     $newLineTotal = $newQty <= 0 ? 0.0 : max(0, round((float) $saleItem->line_total - $lineAmount, 2));
                     DB::table('sale_items')
                         ->where('id', $i['sale_item_id'])
                         ->update([
                             'quantity' => $newQty,
+                            'deducted_base_quantity' => $newBaseQty,
                             'line_total' => $newLineTotal,
                             'updated_at' => now(),
                         ]);

@@ -67,12 +67,48 @@ Route::middleware(['auth:sanctum'])->group(function () {
         return response()->json(\App\Support\StoreAccessHelper::getStoreCreationPolicy($request->user()));
     });
 
+    // Store-scoped administrative activity & audit log
+    Route::get('/store/audit-logs', function (Request $request) {
+        $storeId = (string) ($request->query('store_id') ?? '');
+        if (!$storeId) {
+            return response()->json(['error' => 'store_id is required'], 400);
+        }
+        if (!\App\Support\StoreAccessHelper::canManageStoreStaff($request->user(), $storeId)) {
+            return response()->json(['error' => 'Forbidden: Store management permission required.'], 403);
+        }
+
+        $query = \App\Models\AuditLog::where('store_id', $storeId)->orderByDesc('created_at');
+        if ($request->filled('action')) {
+            $query->where('action', (string) $request->query('action'));
+        }
+        if ($request->filled('from')) {
+            $query->whereDate('created_at', '>=', (string) $request->query('from'));
+        }
+        if ($request->filled('to')) {
+            $query->whereDate('created_at', '<=', (string) $request->query('to'));
+        }
+
+        return response()->json($query->limit(300)->get());
+    });
+
+    Route::get('/announcements/active', [\App\Http\Controllers\Admin\AdminGovernanceController::class, 'activeAnnouncements']);
+    Route::get('/owner/stores-summary', [\App\Http\Controllers\Admin\AdminGovernanceController::class, 'ownerStoresSummary']);
+    Route::get('/shift-close/summary', [\App\Http\Controllers\StoreShiftCloseController::class, 'summary']);
+    Route::post('/shift-close', [\App\Http\Controllers\StoreShiftCloseController::class, 'store']);
+
     // Stock Transfer Details & Completion Workflow
     Route::get('/rest/v1/stock-transfers/{id}/details', [\App\Http\Controllers\StockTransferController::class, 'details']);
     Route::post('/rest/v1/stock-transfers/{id}/accept', [\App\Http\Controllers\StockTransferController::class, 'accept']);
     Route::post('/rest/v1/stock-transfers/{id}/reject', [\App\Http\Controllers\StockTransferController::class, 'reject']);
 
     // Process Return, Purchase, Transfers, and Expense Reversals
+    Route::post('/rest/v1/complete-sale', [\App\Http\Controllers\SaleController::class, 'store']);
+    Route::get('/rest/v1/quotations', [\App\Http\Controllers\SaleController::class, 'listQuotations']);
+    Route::post('/rest/v1/quotations', [\App\Http\Controllers\SaleController::class, 'storeQuotation']);
+    Route::patch('/rest/v1/quotations/{id}/convert', [\App\Http\Controllers\SaleController::class, 'convertQuotation']);
+    Route::get('/rest/v1/inventory-valuation', [\App\Http\Controllers\StockReportController::class, 'valuationAndDeadStock']);
+    Route::get('/rest/v1/item-reconciliations', [\App\Http\Controllers\StockReportController::class, 'listReconciliations']);
+    Route::post('/rest/v1/item-reconciliations', [\App\Http\Controllers\StockReportController::class, 'storeReconciliation']);
     Route::post('/rest/v1/process-return', [\App\Http\Controllers\ReturnController::class, 'processReturn']);
     Route::post('/rest/v1/process-purchase', [\App\Http\Controllers\PurchaseController::class, 'processPurchase']);
     Route::post('/rest/v1/return-purchase', [\App\Http\Controllers\PurchaseController::class, 'returnPurchase']);
@@ -80,6 +116,7 @@ Route::middleware(['auth:sanctum'])->group(function () {
     Route::post('/rest/v1/delete-purchase', [\App\Http\Controllers\PurchaseController::class, 'deletePurchase']);
     Route::delete('/rest/v1/purchases/{id}', [\App\Http\Controllers\PurchaseController::class, 'deletePurchase']);
     Route::post('/rest/v1/pay-supplier-debt', [\App\Http\Controllers\PurchaseController::class, 'paySupplierDebt']);
+    Route::post('/rest/v1/supplier-credits', [\App\Http\Controllers\PurchaseController::class, 'addSupplierCredit']);
     Route::post('/rest/v1/process-transfer', [\App\Http\Controllers\TransferController::class, 'processTransfer']);
     Route::post('/rest/v1/refund-expense', [\App\Http\Controllers\ExpenseController::class, 'refundExpense']);
     Route::post('/rest/v1/expenses/{id}/refund', [\App\Http\Controllers\ExpenseController::class, 'refundExpense']);
@@ -214,6 +251,11 @@ Route::middleware(['auth:sanctum'])->group(function () {
 
         Route::get('/dental/patients/{id}', [\App\Http\Controllers\PatientController::class, 'show']);
         Route::put('/dental/patients/{id}', [\App\Http\Controllers\PatientController::class, 'update']);
+        Route::post('/dental/treatments/checkout', [\App\Http\Controllers\DentalBillingController::class, 'checkout']);
+        Route::post('/dental/treatments/{id}/collect', [\App\Http\Controllers\DentalBillingController::class, 'collectBalance']);
+        Route::post('/dental/charts/upsert', [\App\Http\Controllers\DentalBillingController::class, 'upsertChart']);
+        Route::get('/dental/charts/history', [\App\Http\Controllers\DentalBillingController::class, 'toothHistory']);
+        Route::get('/dental/reports/summary', [\App\Http\Controllers\DentalBillingController::class, 'reportsSummary']);
 
         Route::post('/pharmacy/dispense', [\App\Http\Controllers\PharmacyPosController::class, 'store']);
         Route::get('/pharmacy/sales-report', [\App\Http\Controllers\PharmacyPosController::class, 'salesReport']);
@@ -301,6 +343,7 @@ Route::middleware(['auth:sanctum'])->group(function () {
         // Super Admin API endpoints (License Audit/History/Extend/Plan & Business Models)
         Route::prefix('admin')->middleware(['admin', 'role:super_admin'])->group(function () {
             Route::get('/licenses/audit-summaries', [\App\Http\Controllers\Admin\AdminLicenseController::class, 'summaries']);
+            Route::get('/licenses/billing', [\App\Http\Controllers\Admin\AdminLicenseController::class, 'billingIndex']);
             Route::get('/licenses/{id}/history', [\App\Http\Controllers\Admin\AdminLicenseController::class, 'history']);
             Route::post('/licenses/{id}/extend', [\App\Http\Controllers\Admin\AdminLicenseController::class, 'extend']);
             Route::post('/licenses/{id}/change-plan', [\App\Http\Controllers\Admin\AdminLicenseController::class, 'changePlan']);
@@ -309,6 +352,13 @@ Route::middleware(['auth:sanctum'])->group(function () {
             Route::post('/business-models', [\App\Http\Controllers\Admin\AdminBusinessModelController::class, 'store']);
             Route::patch('/business-models/{id}', [\App\Http\Controllers\Admin\AdminBusinessModelController::class, 'update']);
             Route::delete('/business-models/{id}', [\App\Http\Controllers\Admin\AdminBusinessModelController::class, 'destroy']);
+
+            Route::get('/audit-logs', [\App\Http\Controllers\Admin\AdminGovernanceController::class, 'auditLogs']);
+            Route::get('/announcements', [\App\Http\Controllers\Admin\AdminGovernanceController::class, 'announcementsIndex']);
+            Route::post('/announcements', [\App\Http\Controllers\Admin\AdminGovernanceController::class, 'storeAnnouncement']);
+            Route::put('/announcements/{id}', [\App\Http\Controllers\Admin\AdminGovernanceController::class, 'updateAnnouncement']);
+            Route::delete('/announcements/{id}', [\App\Http\Controllers\Admin\AdminGovernanceController::class, 'destroyAnnouncement']);
+            Route::get('/system-health', [\App\Http\Controllers\Admin\AdminGovernanceController::class, 'systemHealth']);
 
             Route::post('/users/{id}/multi-store-policy', function (Request $request, string $id) {
                 $targetUser = \App\Models\User::findOrFail($id);
@@ -362,7 +412,7 @@ Route::middleware(['auth:sanctum'])->group(function () {
                         }
                     },
                 ],
-                'folder' => 'required|string|in:store-logos,product-images,system-branding',
+                'folder' => 'required|string|in:store-logos,product-images,system-branding,announcements',
             ], [
                 'image.max' => 'Image size must not exceed 350KB.',
             ]);

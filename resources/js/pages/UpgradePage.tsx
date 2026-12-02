@@ -72,7 +72,7 @@ export default function UpgradePage() {
       });
 
     // Load exchange rate for the store's currency
-    const storeCurrency = currentStore?.currency || 'KSh';
+    const storeCurrency = currentStore?.currency || '$';
     apiClient
       .from('exchange_rates')
       .select('rate_to_usd, currency_symbol, currency_code')

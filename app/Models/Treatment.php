@@ -19,6 +19,7 @@ class Treatment extends Model
         'paid_amount' => 'float',
         'balance_amount' => 'float',
         'items_detail' => 'array',
+        'consent_signed' => 'boolean',
     ];
 
     public function patient()

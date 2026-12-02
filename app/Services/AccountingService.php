@@ -1261,6 +1261,50 @@ class AccountingService
     }
 
     /**
+     * Manual Supplier Credit Record journal (Dr Operating Expenses (General) / Cr Accounts Payable).
+     */
+    public function postSupplierCreditJournal(Purchase $purchase, ?string $userId = null): ?JournalEntry
+    {
+        $amount = round(max(0.0, (float) ($purchase->total_amount ?? 0)), 2);
+        if ($amount < 0.005) {
+            return null;
+        }
+
+        $storeId = (string) $purchase->store_id;
+        $this->ensureStoreCoaSeeded($storeId);
+
+        $supplierId = $purchase->supplier_id ? (string) $purchase->supplier_id : null;
+        $opexAcc = $this->getCoaAccountByCode($storeId, self::CODE_OPEX_GENERAL);
+        $apAcc = $this->getCoaAccountByCode($storeId, self::CODE_ACCOUNTS_PAYABLE);
+
+        return $this->postJournalEntry($storeId, [
+            'entry_date' => $purchase->date ?? $purchase->created_at ?? now(),
+            'reference_type' => 'purchase',
+            'reference_id' => (string) $purchase->id,
+            'event_key' => 'supplier_credit_created',
+            'memo' => $purchase->notes ?: "Supplier Credit {$purchase->reference_no}",
+            'created_by' => $userId ?? ($purchase->user_id ? (string) $purchase->user_id : null),
+        ], [
+            [
+                'account_id' => $opexAcc->id,
+                'debit' => $amount,
+                'credit' => 0,
+                'party_type' => $supplierId ? 'supplier' : null,
+                'party_id' => $supplierId,
+                'description' => $purchase->notes ?: "Manual supplier credit ({$purchase->reference_no})",
+            ],
+            [
+                'account_id' => $apAcc->id,
+                'debit' => 0,
+                'credit' => $amount,
+                'party_type' => $supplierId ? 'supplier' : null,
+                'party_id' => $supplierId,
+                'description' => "Supplier payable ({$purchase->reference_no})",
+            ],
+        ]);
+    }
+
+    /**
      * Purchase Return journal (Dr Accounts Payable &/or Cash Refund / Cr Inventory).
      */
     public function postPurchaseReturnJournal(

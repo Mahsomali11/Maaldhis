@@ -100,6 +100,50 @@ const getHeaders = (extraHeaders?: Record<string, string>): Record<string, strin
 
 export const getApiHeaders = getHeaders;
 
+/**
+ * Fetch wrapper that attaches fresh X-XSRF-TOKEN / X-CSRF-TOKEN headers
+ * and automatically refreshes the CSRF cookie + retries once on 419 mismatch.
+ */
+export async function csrfFetch(url: string, options: RequestInit = {}): Promise<Response> {
+  const buildHeaders = (): Record<string, string> => {
+    const xsrf = getCsrfToken();
+    const metaToken =
+      typeof document !== 'undefined'
+        ? document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || ''
+        : '';
+    const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+    const base: Record<string, string> = {
+      Accept: 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+      ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(xsrf ? { 'X-XSRF-TOKEN': xsrf } : {}),
+      ...(metaToken ? { 'X-CSRF-TOKEN': metaToken } : {}),
+    };
+    if (options.headers && typeof options.headers === 'object' && !Array.isArray(options.headers)) {
+      Object.assign(base, options.headers as Record<string, string>);
+    }
+    return base;
+  };
+
+  const exec = () =>
+    fetch(url, {
+      credentials: 'same-origin',
+      ...options,
+      headers: buildHeaders(),
+    });
+
+  let res = await exec();
+  if (res.status === 419) {
+    try {
+      await fetch('/sanctum/csrf-cookie', { credentials: 'same-origin' });
+    } catch (_) {
+      // ignore
+    }
+    res = await exec();
+  }
+  return res;
+}
+
 function filterCachedRecords(records: any[], query: Record<string, string>): any[] {
   let result = [...records];
 

@@ -13,6 +13,8 @@ import {
 } from '@/lib/pharmacy';
 import { downloadCsv } from '@/lib/csv-export';
 import TrialExpiryBanner from '@/components/TrialExpiryBanner';
+import AnnouncementBanner from '@/components/AnnouncementBanner';
+import OwnerMultiStoreSummary from '@/components/OwnerMultiStoreSummary';
 import OnboardingCards from '@/components/OnboardingCards';
 import { toast } from 'sonner';
 
@@ -211,7 +213,9 @@ export default function PharmacyDashboardPage() {
       </div>
 
       <div className="p-6 md:px-8 max-w-7xl mx-auto w-full space-y-8">
+        <AnnouncementBanner />
         <TrialExpiryBanner />
+        <OwnerMultiStoreSummary />
         <OnboardingCards />
 
         {/* Urgent Expiry Alert Banner if batches expire in <30 days */}

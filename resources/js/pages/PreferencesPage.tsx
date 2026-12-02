@@ -1,8 +1,7 @@
 import PageHeader from '@/components/PageHeader';
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { router } from '@inertiajs/react';
 import { useApp } from '@/context/AppContext';
-import { getExchangeRates, type ExchangeRate } from '@/lib/currency';
 import { toast } from 'sonner';
 import { Monitor, Save, Settings, Receipt, Calculator, Bell, ArrowRight, Lock } from 'lucide-react';
 import { useBusinessModels } from '@/hooks/useBusinessModels';
@@ -10,7 +9,7 @@ import { useBusinessModels } from '@/hooks/useBusinessModels';
 export default function PreferencesPage() {
   const { currentStore, updateStore } = useApp();
   const { getModelMeta } = useBusinessModels();
-  const [currency, setCurrency] = useState(currentStore?.currency || 'KSh');
+  const currency = '$';
   const [taxEnabled, setTaxEnabled] = useState(currentStore?.tax_enabled || false);
   const [taxRate, setTaxRate] = useState((currentStore?.tax_rate || 0).toString());
   const [receiptFooter, setReceiptFooter] = useState(currentStore?.receipt_footer_text || 'Thank you for shopping with us!');
@@ -18,12 +17,7 @@ export default function PreferencesPage() {
   const [businessType, setBusinessType] = useState<string>(
     currentStore?.business_type || (currentStore?.has_pharmacy_module ? 'pharmacy' : 'standard_retail')
   );
-  const [currencies, setCurrencies] = useState<ExchangeRate[]>([]);
   const navigate = (url, options) => router.visit(url, options);
-
-  useEffect(() => {
-    getExchangeRates().then(setCurrencies);
-  }, []);
 
   const handleSave = async () => {
     if (currentStore) {
@@ -60,37 +54,12 @@ export default function PreferencesPage() {
           <div className="w-full md:w-1/3 shrink-0">
             <h2 className="text-base font-semibold text-foreground mb-2 capitalize">General Settings</h2>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              Configure the primary currency and inventory thresholds for your store.
+              Configure inventory thresholds and business mode details for your store.
             </p>
           </div>
           <div className="w-full md:w-2/3">
              <div className="bg-card rounded-md border border-border shadow-sm overflow-hidden">
                 <div className="p-6 space-y-5">
-                  
-                  <div className="space-y-2">
-                    <label className="text-xs font-bold text-muted-foreground  capitalize tracking-wider">Store Currency</label>
-                    <select 
-                      value={currency} 
-                      onChange={e => setCurrency(e.target.value)}
-                      className="w-full px-4 h-11 rounded-md border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-all shadow-sm appearance-none"
-                    >
-                      {currencies.map(c => (
-                         <option key={c.currency_code} value={c.currency_symbol}>
-                          {c.currency_symbol} — {c.currency_name} ({c.currency_code})
-                        </option>
-                      ))}
-                      {currencies.length === 0 && (
-                        <>
-                          <option value="KSh">KSh (Kenya Shilling)</option>
-                          <option value="$">$ (US Dollar)</option>
-                          <option value="€">€ (Euro)</option>
-                        </>
-                      )}
-                    </select>
-                    <p className="text-[10px] text-muted-foreground mt-1">
-                      All store operations use this currency. Platform analytics are converted to USD automatically.
-                    </p>
-                  </div>
 
                   <div className="space-y-2">
                     <label className="text-xs font-bold text-muted-foreground  capitalize tracking-wider">Low Stock Threshold</label>

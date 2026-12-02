@@ -13,7 +13,7 @@ interface CartItemData {
 
 export default function CustomerDisplayPage() {
   const [cart, setCart] = useState<CartItemData[]>([]);
-  const [currency, setCurrency] = useState('KSh');
+  const [currency, setCurrency] = useState('$');
   const [storeName, setStoreName] = useState('My Store');
   const [taxEnabled, setTaxEnabled] = useState(false);
   const [taxRate, setTaxRate] = useState(0);

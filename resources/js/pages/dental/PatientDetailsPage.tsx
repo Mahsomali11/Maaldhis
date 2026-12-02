@@ -1,10 +1,18 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { router } from '@inertiajs/react';
 import PageHeader from '@/components/PageHeader';
+import {
+  PrintableDentalInvoiceModal,
+  PrintableDentalRxModal,
+  PrintableTreatmentPlanModal,
+  PrintableLabOrderModal,
+  PrintableConsentModal,
+  PrintablePatientStatementModal,
+} from '@/components/dental/DentalPrintModals';
 import { useApp } from '@/context/AppContext';
 import { api as apiClient } from '@/api';
 import { cacheRecord, cacheRecords, getCachedRecords } from '@/lib/offline/indexedDb';
-import type { Patient, DentalTreatment, DentalChartEntry, Appointment, TreatmentLineItem } from '@/types';
+import type { Patient, DentalTreatment, DentalChartEntry, Appointment, TreatmentLineItem, DentalLabOrder, DentalConsent, DentalTreatmentPlan } from '@/types';
 import { toast } from 'sonner';
 import {
   User, Phone, Mail, MapPin, Calendar, HeartPulse, Stethoscope,
@@ -134,7 +142,23 @@ export default function PatientDetailsPage({ patientId, initialPatient, initialP
 
   const [patient, setPatient] = useState<Patient | null>(initialPatient || null);
   const [loading, setLoading] = useState(!initialPatient);
-  const [activeTab, setActiveTab] = useState<'invoices' | 'charting' | 'appointments' | 'history' | 'prescriptions'>('invoices');
+  const [activeTab, setActiveTab] = useState<'invoices' | 'charting' | 'appointments' | 'history' | 'prescriptions' | 'lab_orders' | 'consents' | 'plans'>('invoices');
+  const [labOrders, setLabOrders] = useState<DentalLabOrder[]>([]);
+  const [consents, setConsents] = useState<DentalConsent[]>([]);
+  const [treatmentPlans, setTreatmentPlans] = useState<DentalTreatmentPlan[]>([]);
+  const [planForm, setPlanForm] = useState({ title: '', stage_number: '1', total_stages: '2', tooth_numbers: '', cdt_code: '', estimated_cost: '0', target_date: '', notes: '' });
+  const [recallDate, setRecallDate] = useState(initialPatient?.next_recall_date ? String(initialPatient.next_recall_date).split('T')[0] : '');
+  const [recallNotes, setRecallNotes] = useState(initialPatient?.recall_notes || '');
+  const [savingRecall, setSavingRecall] = useState(false);
+  const [patientPayments, setPatientPayments] = useState<any[]>([]);
+  const [showStatementPrint, setShowStatementPrint] = useState(false);
+  const [showPlanPrint, setShowPlanPrint] = useState(false);
+  const [showDentalRxPrint, setShowDentalRxPrint] = useState<DentalTreatment | null>(null);
+  const [printLabOrder, setPrintLabOrder] = useState<DentalLabOrder | null>(null);
+  const [printConsent, setPrintConsent] = useState<DentalConsent | null>(null);
+  const [labForm, setLabForm] = useState({ lab_name: '', prosthetic_type: 'PFM Crown', tooth_numbers: '', shade: 'A2', due_date: '', cost: '0', instructions: '' });
+  const [consentForm, setConsentForm] = useState({ procedure_summary: '', risks_disclosed: 'Pain, swelling, bleeding, nerve sensitivity, or need for further intervention explained.', patient_signature_name: '', witness_name: '' });
+  const [savingLabOrConsent, setSavingLabOrConsent] = useState(false);
   const [patientPrescriptions, setPatientPrescriptions] = useState<any[]>([]);
   const [rxItems, setRxItems] = useState<any[]>([]);
   const [catalogMedicines, setCatalogMedicines] = useState<any[]>([]);
@@ -334,6 +358,48 @@ export default function PatientDetailsPage({ patientId, initialPatient, initialP
   useEffect(() => {
     loadPrescriptions();
   }, [loadPrescriptions]);
+
+  const loadLabAndConsents = useCallback(async () => {
+    if (!currentStore?.id || !patientId) return;
+    try {
+      const [labRes, conRes, planRes] = await Promise.all([
+        apiClient.from('dental_lab_orders').select('*').eq('store_id', currentStore.id).eq('patient_id', patientId).order('created_at', { ascending: false }),
+        apiClient.from('dental_consents').select('*').eq('store_id', currentStore.id).eq('patient_id', patientId).order('created_at', { ascending: false }),
+        apiClient.from('dental_treatment_plans').select('*').eq('store_id', currentStore.id).eq('patient_id', patientId).order('stage_number', { ascending: true }),
+      ]);
+      if (labRes.data) setLabOrders(labRes.data as DentalLabOrder[]);
+      if (conRes.data) setConsents(conRes.data as DentalConsent[]);
+      if (planRes.data) setTreatmentPlans(planRes.data as DentalTreatmentPlan[]);
+    } catch (e) {
+      console.warn('Failed to load lab orders / consents:', e);
+    }
+  }, [currentStore?.id, patientId]);
+
+  useEffect(() => {
+    loadLabAndConsents();
+  }, [loadLabAndConsents]);
+
+  const loadPatientPayments = useCallback(async () => {
+    if (!currentStore?.id || !patient) return;
+    const invNos = (patient.invoices || patient.treatments || []).map(i => i.invoice_no).filter(Boolean) as string[];
+    if (invNos.length === 0) {
+      setPatientPayments([]);
+      return;
+    }
+    const { data } = await apiClient
+      .from('payments')
+      .select('*')
+      .eq('store_id', currentStore.id)
+      .eq('payment_type', 'dental_invoice')
+      .order('created_at', { ascending: true });
+    if (data) {
+      setPatientPayments((data as any[]).filter(p => invNos.includes(p.reference)));
+    }
+  }, [currentStore?.id, patient]);
+
+  useEffect(() => {
+    loadPatientPayments();
+  }, [loadPatientPayments]);
 
   // Sync Odontogram chart entries from patient record
   useEffect(() => {
@@ -900,6 +966,51 @@ export default function PatientDetailsPage({ patientId, initialPatient, initialP
             <FileText size={15} />
             <span>Medical & Dental History</span>
           </button>
+
+          <button
+            onClick={() => setActiveTab('lab_orders')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-bold transition-all shrink-0 ${
+              activeTab === 'lab_orders'
+                ? 'bg-primary text-primary-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
+            }`}
+          >
+            <Layers size={15} />
+            <span>Lab Orders ({labOrders.length})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('consents')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-bold transition-all shrink-0 ${
+              activeTab === 'consents'
+                ? 'bg-primary text-primary-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
+            }`}
+          >
+            <CheckCircle2 size={15} />
+            <span>Informed Consents ({consents.length})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('plans')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-bold transition-all shrink-0 ${
+              activeTab === 'plans'
+                ? 'bg-primary text-primary-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
+            }`}
+          >
+            <Clock size={15} />
+            <span>Plans & Recall ({treatmentPlans.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowStatementPrint(true)}
+            className="ml-auto flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-cyan-600 text-white text-xs font-bold hover:bg-cyan-700 shrink-0"
+          >
+            <Printer size={14} />
+            <span>Account Statement</span>
+          </button>
         </div>
 
         {/* ==================================================== */}
@@ -1353,6 +1464,477 @@ export default function PatientDetailsPage({ patientId, initialPatient, initialP
             </div>
           </div>
         )}
+
+        {/* ==================================================== */}
+        {/* TAB 5: DENTAL LAB WORK ORDERS                        */}
+        {/* ==================================================== */}
+        {activeTab === 'lab_orders' && (
+          <div className="space-y-4">
+            <div className="bg-card rounded-2xl border border-border p-5 shadow-sm space-y-4">
+              <h3 className="text-sm font-bold text-foreground">Create New Dental Lab Work Order</h3>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!currentStore?.id || !labForm.lab_name.trim()) return;
+                  setSavingLabOrConsent(true);
+                  const orderNo = `LAB-${new Date().getFullYear()}-${String(labOrders.length + 1).padStart(4, '0')}`;
+                  const { error } = await apiClient.from('dental_lab_orders').insert({
+                    store_id: currentStore.id,
+                    patient_id: patient.id,
+                    patient_name: patient.full_name,
+                    doctor_name: patient.assigned_doctor_name || user?.full_name || 'General Dentist',
+                    order_no: orderNo,
+                    lab_name: labForm.lab_name.trim(),
+                    prosthetic_type: labForm.prosthetic_type,
+                    tooth_numbers: labForm.tooth_numbers.trim() || null,
+                    shade: labForm.shade.trim() || null,
+                    due_date: labForm.due_date || null,
+                    sent_date: new Date().toISOString().split('T')[0],
+                    cost: parseFloat(labForm.cost) || 0,
+                    instructions: labForm.instructions.trim() || null,
+                    status: 'sent',
+                    created_by: user?.id || null,
+                  } as any);
+                  if (error) toast.error('Failed to create lab order');
+                  else {
+                    toast.success(`Lab order ${orderNo} created`);
+                    setLabForm({ lab_name: '', prosthetic_type: 'PFM Crown', tooth_numbers: '', shade: 'A2', due_date: '', cost: '0', instructions: '' });
+                    loadLabAndConsents();
+                  }
+                  setSavingLabOrConsent(false);
+                }}
+                className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs"
+              >
+                <input
+                  type="text"
+                  required
+                  placeholder="Lab Name *"
+                  value={labForm.lab_name}
+                  onChange={e => setLabForm({ ...labForm, lab_name: e.target.value })}
+                  className="px-3 h-9 rounded-lg border border-input bg-background"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="Prosthetic Type (e.g. Zirconia Crown)"
+                  value={labForm.prosthetic_type}
+                  onChange={e => setLabForm({ ...labForm, prosthetic_type: e.target.value })}
+                  className="px-3 h-9 rounded-lg border border-input bg-background"
+                />
+                <input
+                  type="text"
+                  placeholder="Tooth # (e.g. #14, #15)"
+                  value={labForm.tooth_numbers}
+                  onChange={e => setLabForm({ ...labForm, tooth_numbers: e.target.value })}
+                  className="px-3 h-9 rounded-lg border border-input bg-background font-mono"
+                />
+                <input
+                  type="text"
+                  placeholder="Shade (e.g. A2, B1)"
+                  value={labForm.shade}
+                  onChange={e => setLabForm({ ...labForm, shade: e.target.value })}
+                  className="px-3 h-9 rounded-lg border border-input bg-background font-mono"
+                />
+                <input
+                  type="date"
+                  value={labForm.due_date}
+                  onChange={e => setLabForm({ ...labForm, due_date: e.target.value })}
+                  className="px-3 h-9 rounded-lg border border-input bg-background"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="Lab Cost"
+                  value={labForm.cost}
+                  onChange={e => setLabForm({ ...labForm, cost: e.target.value })}
+                  className="px-3 h-9 rounded-lg border border-input bg-background"
+                />
+                <input
+                  type="text"
+                  placeholder="Technical Instructions"
+                  value={labForm.instructions}
+                  onChange={e => setLabForm({ ...labForm, instructions: e.target.value })}
+                  className="px-3 h-9 rounded-lg border border-input bg-background"
+                />
+                <button
+                  type="submit"
+                  disabled={savingLabOrConsent}
+                  className="px-4 h-9 rounded-lg bg-primary text-primary-foreground font-bold hover:opacity-90"
+                >
+                  {savingLabOrConsent ? 'Saving...' : '+ Send Lab Order'}
+                </button>
+              </form>
+            </div>
+
+            <div className="bg-card rounded-2xl border border-border overflow-hidden shadow-sm">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-muted/40 border-b border-border text-muted-foreground uppercase">
+                  <tr>
+                    <th className="py-3 px-4">Order #</th>
+                    <th className="py-3 px-4">Lab & Prosthetic</th>
+                    <th className="py-3 px-4">Tooth / Shade</th>
+                    <th className="py-3 px-4">Due Date</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {labOrders.length === 0 ? (
+                    <tr><td colSpan={6} className="py-8 text-center text-muted-foreground">No lab orders recorded.</td></tr>
+                  ) : labOrders.map(ord => (
+                    <tr key={ord.id}>
+                      <td className="py-3 px-4 font-mono font-bold">{ord.order_no}</td>
+                      <td className="py-3 px-4">
+                        <div className="font-semibold">{ord.prosthetic_type}</div>
+                        <div className="text-muted-foreground">{ord.lab_name}</div>
+                      </td>
+                      <td className="py-3 px-4 font-mono">{ord.tooth_numbers || '—'} · {ord.shade || '—'}</td>
+                      <td className="py-3 px-4">{ord.due_date || '—'}</td>
+                      <td className="py-3 px-4">
+                        <select
+                          value={ord.status}
+                          onChange={async (e) => {
+                            const nextStatus = e.target.value;
+                            await apiClient.from('dental_lab_orders').update({
+                              status: nextStatus,
+                              received_date: nextStatus === 'received' ? new Date().toISOString().split('T')[0] : ord.received_date,
+                            } as any).eq('id', ord.id);
+                            loadLabAndConsents();
+                          }}
+                          className="px-2 py-1 rounded border border-input bg-background text-xs font-semibold capitalize"
+                        >
+                          <option value="pending">Pending</option>
+                          <option value="sent">Sent</option>
+                          <option value="in_lab">In Lab</option>
+                          <option value="received">Received</option>
+                          <option value="fitted">Fitted</option>
+                        </select>
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setPrintLabOrder(ord)}
+                          className="px-2.5 py-1 rounded bg-muted hover:bg-accent text-foreground font-semibold inline-flex items-center gap-1"
+                        >
+                          <Printer size={12} /> Print
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* ==================================================== */}
+        {/* TAB 6: PATIENT INFORMED CONSENTS                     */}
+        {/* ==================================================== */}
+        {activeTab === 'consents' && (
+          <div className="space-y-4">
+            <div className="bg-card rounded-2xl border border-border p-5 shadow-sm space-y-4">
+              <h3 className="text-sm font-bold text-foreground">Record Patient Informed Consent</h3>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!currentStore?.id || !consentForm.procedure_summary.trim()) return;
+                  setSavingLabOrConsent(true);
+                  const { error } = await apiClient.from('dental_consents').insert({
+                    store_id: currentStore.id,
+                    patient_id: patient.id,
+                    patient_name: patient.full_name,
+                    doctor_name: patient.assigned_doctor_name || user?.full_name || 'General Dentist',
+                    procedure_summary: consentForm.procedure_summary.trim(),
+                    risks_disclosed: consentForm.risks_disclosed.trim(),
+                    patient_signature_name: consentForm.patient_signature_name.trim() || patient.full_name,
+                    witness_name: consentForm.witness_name.trim() || null,
+                    signed_at: new Date().toISOString().replace('T', ' ').substring(0, 19),
+                    status: 'signed',
+                    created_by: user?.id || null,
+                  } as any);
+                  if (error) toast.error('Failed to record consent');
+                  else {
+                    toast.success('Informed consent recorded');
+                    setConsentForm({ ...consentForm, procedure_summary: '', patient_signature_name: '', witness_name: '' });
+                    loadLabAndConsents();
+                  }
+                  setSavingLabOrConsent(false);
+                }}
+                className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs"
+              >
+                <input
+                  type="text"
+                  required
+                  placeholder="Proposed Procedure(s) *"
+                  value={consentForm.procedure_summary}
+                  onChange={e => setConsentForm({ ...consentForm, procedure_summary: e.target.value })}
+                  className="px-3 h-9 rounded-lg border border-input bg-background sm:col-span-2"
+                />
+                <input
+                  type="text"
+                  placeholder="Patient / Guardian Signatory Name"
+                  value={consentForm.patient_signature_name}
+                  onChange={e => setConsentForm({ ...consentForm, patient_signature_name: e.target.value })}
+                  className="px-3 h-9 rounded-lg border border-input bg-background"
+                />
+                <input
+                  type="text"
+                  placeholder="Risks & Alternatives Disclosed"
+                  value={consentForm.risks_disclosed}
+                  onChange={e => setConsentForm({ ...consentForm, risks_disclosed: e.target.value })}
+                  className="px-3 h-9 rounded-lg border border-input bg-background sm:col-span-2"
+                />
+                <button
+                  type="submit"
+                  disabled={savingLabOrConsent}
+                  className="px-4 h-9 rounded-lg bg-primary text-primary-foreground font-bold hover:opacity-90"
+                >
+                  {savingLabOrConsent ? 'Saving...' : '+ Record Signed Consent'}
+                </button>
+              </form>
+            </div>
+
+            <div className="bg-card rounded-2xl border border-border overflow-hidden shadow-sm">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-muted/40 border-b border-border text-muted-foreground uppercase">
+                  <tr>
+                    <th className="py-3 px-4">Date</th>
+                    <th className="py-3 px-4">Procedure(s)</th>
+                    <th className="py-3 px-4">Signed By</th>
+                    <th className="py-3 px-4 text-right">Print</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {consents.length === 0 ? (
+                    <tr><td colSpan={4} className="py-8 text-center text-muted-foreground">No consent forms recorded.</td></tr>
+                  ) : consents.map(c => (
+                    <tr key={c.id}>
+                      <td className="py-3 px-4 font-mono">{(c.signed_at || c.created_at).split('T')[0].split(' ')[0]}</td>
+                      <td className="py-3 px-4 font-semibold">{c.procedure_summary}</td>
+                      <td className="py-3 px-4">{c.patient_signature_name || c.patient_name}</td>
+                      <td className="py-3 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setPrintConsent(c)}
+                          className="px-2.5 py-1 rounded bg-muted hover:bg-accent text-foreground font-semibold inline-flex items-center gap-1"
+                        >
+                          <Printer size={12} /> Print
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* ==================================================== */}
+        {/* TAB 7: MULTI-VISIT TREATMENT PLANS & RECALL          */}
+        {/* ==================================================== */}
+        {activeTab === 'plans' && (
+          <div className="space-y-6">
+            {/* Next Recall / Checkup Follow-Up */}
+            <div className="bg-card rounded-2xl border border-border p-5 shadow-sm space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-foreground">Next Checkup / Recall Follow-Up</h3>
+                {patient.next_recall_date && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-500 text-xs font-bold">
+                    Scheduled: {String(patient.next_recall_date).split('T')[0]}
+                  </span>
+                )}
+              </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setSavingRecall(true);
+                  const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+                  try {
+                    const res = await fetch(`/api/dental/patients/${patient.id}`, {
+                      method: 'PUT',
+                      credentials: 'same-origin',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        Accept: 'application/json',
+                        ...(csrfToken ? { 'X-CSRF-TOKEN': csrfToken } : {}),
+                      },
+                      body: JSON.stringify({
+                        full_name: patient.full_name,
+                        next_recall_date: recallDate || null,
+                        recall_notes: recallNotes.trim() || null,
+                      }),
+                    });
+                    if (res.ok) {
+                      toast.success('Patient recall schedule updated');
+                      loadPatient();
+                    } else {
+                      toast.error('Failed to update recall schedule');
+                    }
+                  } catch {
+                    toast.error('Failed to update recall schedule');
+                  }
+                  setSavingRecall(false);
+                }}
+                className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs"
+              >
+                <input
+                  type="date"
+                  value={recallDate}
+                  onChange={e => setRecallDate(e.target.value)}
+                  className="px-3 h-9 rounded-lg border border-input bg-background"
+                />
+                <input
+                  type="text"
+                  placeholder="Recall reason / notes (e.g. 6-month prophylaxis, suture removal)"
+                  value={recallNotes}
+                  onChange={e => setRecallNotes(e.target.value)}
+                  className="px-3 h-9 rounded-lg border border-input bg-background sm:col-span-2"
+                />
+                <button
+                  type="submit"
+                  disabled={savingRecall}
+                  className="px-4 h-9 rounded-lg bg-cyan-600 text-white font-bold hover:bg-cyan-700"
+                >
+                  {savingRecall ? 'Saving...' : 'Save Recall Date'}
+                </button>
+              </form>
+            </div>
+
+            {/* Multi-Visit Treatment Plan Stages */}
+            <div className="bg-card rounded-2xl border border-border p-5 shadow-sm space-y-4">
+              <h3 className="text-sm font-bold text-foreground">Add Multi-Visit Treatment Stage</h3>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!currentStore?.id || !planForm.title.trim()) return;
+                  setSavingLabOrConsent(true);
+                  const { error } = await apiClient.from('dental_treatment_plans').insert({
+                    store_id: currentStore.id,
+                    patient_id: patient.id,
+                    patient_name: patient.full_name,
+                    doctor_name: patient.assigned_doctor_name || user?.full_name || 'General Dentist',
+                    title: planForm.title.trim(),
+                    stage_number: parseInt(planForm.stage_number, 10) || 1,
+                    total_stages: parseInt(planForm.total_stages, 10) || 1,
+                    tooth_numbers: planForm.tooth_numbers.trim() || null,
+                    cdt_code: planForm.cdt_code.trim() || null,
+                    estimated_cost: parseFloat(planForm.estimated_cost) || 0,
+                    target_date: planForm.target_date || null,
+                    notes: planForm.notes.trim() || null,
+                    status: 'planned',
+                    created_by: user?.id || null,
+                  } as any);
+                  if (error) toast.error('Failed to add treatment stage');
+                  else {
+                    toast.success('Treatment plan stage added');
+                    setPlanForm({ title: '', stage_number: String(treatmentPlans.length + 2), total_stages: planForm.total_stages, tooth_numbers: '', cdt_code: '', estimated_cost: '0', target_date: '', notes: '' });
+                    loadLabAndConsents();
+                  }
+                  setSavingLabOrConsent(false);
+                }}
+                className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs"
+              >
+                <input
+                  type="text"
+                  required
+                  placeholder="Stage Title (e.g. Visit 1: RCT Cleaning & Shaping) *"
+                  value={planForm.title}
+                  onChange={e => setPlanForm({ ...planForm, title: e.target.value })}
+                  className="px-3 h-9 rounded-lg border border-input bg-background sm:col-span-2"
+                />
+                <input
+                  type="number"
+                  min="1"
+                  placeholder="Stage #"
+                  value={planForm.stage_number}
+                  onChange={e => setPlanForm({ ...planForm, stage_number: e.target.value })}
+                  className="px-3 h-9 rounded-lg border border-input bg-background"
+                />
+                <input
+                  type="number"
+                  min="1"
+                  placeholder="Total Stages"
+                  value={planForm.total_stages}
+                  onChange={e => setPlanForm({ ...planForm, total_stages: e.target.value })}
+                  className="px-3 h-9 rounded-lg border border-input bg-background"
+                />
+                <input
+                  type="text"
+                  placeholder="Tooth # (e.g. #16)"
+                  value={planForm.tooth_numbers}
+                  onChange={e => setPlanForm({ ...planForm, tooth_numbers: e.target.value })}
+                  className="px-3 h-9 rounded-lg border border-input bg-background font-mono"
+                />
+                <input
+                  type="text"
+                  placeholder="CDT Code (e.g. D3330)"
+                  value={planForm.cdt_code}
+                  onChange={e => setPlanForm({ ...planForm, cdt_code: e.target.value.toUpperCase() })}
+                  className="px-3 h-9 rounded-lg border border-input bg-background font-mono"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="Est. Cost"
+                  value={planForm.estimated_cost}
+                  onChange={e => setPlanForm({ ...planForm, estimated_cost: e.target.value })}
+                  className="px-3 h-9 rounded-lg border border-input bg-background"
+                />
+                <button
+                  type="submit"
+                  disabled={savingLabOrConsent}
+                  className="px-4 h-9 rounded-lg bg-primary text-primary-foreground font-bold hover:opacity-90"
+                >
+                  {savingLabOrConsent ? 'Saving...' : '+ Add Stage'}
+                </button>
+              </form>
+            </div>
+
+            <div className="bg-card rounded-2xl border border-border overflow-hidden shadow-sm">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-muted/40 border-b border-border text-muted-foreground uppercase">
+                  <tr>
+                    <th className="py-3 px-4">Stage</th>
+                    <th className="py-3 px-4">Treatment Stage</th>
+                    <th className="py-3 px-4">Tooth / CDT</th>
+                    <th className="py-3 px-4 text-right">Est. Cost</th>
+                    <th className="py-3 px-4">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {treatmentPlans.length === 0 ? (
+                    <tr><td colSpan={5} className="py-8 text-center text-muted-foreground">No multi-visit treatment plan stages recorded.</td></tr>
+                  ) : treatmentPlans.map(pl => (
+                    <tr key={pl.id}>
+                      <td className="py-3 px-4 font-mono font-bold">
+                        Stage {pl.stage_number} / {pl.total_stages}
+                      </td>
+                      <td className="py-3 px-4 font-semibold">{pl.title}</td>
+                      <td className="py-3 px-4 font-mono">{pl.tooth_numbers || '—'} · {pl.cdt_code || '—'}</td>
+                      <td className="py-3 px-4 text-right font-bold">{formatCurrency(pl.estimated_cost)}</td>
+                      <td className="py-3 px-4">
+                        <select
+                          value={pl.status}
+                          onChange={async (e) => {
+                            await apiClient.from('dental_treatment_plans').update({ status: e.target.value } as any).eq('id', pl.id);
+                            loadLabAndConsents();
+                          }}
+                          className="px-2 py-1 rounded border border-input bg-background text-xs font-semibold capitalize"
+                        >
+                          <option value="planned">Planned</option>
+                          <option value="in_progress">In Progress</option>
+                          <option value="completed">Completed</option>
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ==================================================== */}
@@ -1729,127 +2311,70 @@ export default function PatientDetailsPage({ patientId, initialPatient, initialP
       )}
 
       {/* ==================================================== */}
-      {/* PRINTABLE ITEMIZED DENTAL INVOICE MODAL              */}
+      {/* STANDARDIZED PRINTABLE DENTAL DOCUMENTS              */}
       {/* ==================================================== */}
       {showPrintModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowPrintModal(null)}>
-          <div className="bg-white text-black rounded-2xl max-w-xl w-full p-8 shadow-2xl space-y-6 max-h-[92vh] overflow-y-auto print:p-0 print:shadow-none" onClick={e => e.stopPropagation()}>
-            <div className="flex items-start justify-between border-b pb-4">
-              <div>
-                <h2 className="text-xl font-bold uppercase tracking-wide">{currentStore?.name || 'Dental Clinic'}</h2>
-                <p className="text-xs text-gray-500">Official Clinical Treatment Receipt</p>
-              </div>
-              <div className="text-right">
-                <span className="text-xs font-mono font-bold text-gray-700 block">{showPrintModal.invoice_no}</span>
-                <span className="text-xs text-gray-500">{new Date(showPrintModal.performed_at || showPrintModal.created_at).toLocaleDateString()}</span>
-              </div>
-            </div>
+        <PrintableDentalInvoiceModal
+          store={currentStore}
+          patient={patient}
+          treatment={showPrintModal}
+          title="OFFICIAL CLINICAL TREATMENT RECEIPT"
+          onClose={() => setShowPrintModal(null)}
+          formatCurrency={formatCurrency}
+          onOpenRxPrint={(tr) => {
+            setShowPrintModal(null);
+            setShowDentalRxPrint(tr);
+          }}
+        />
+      )}
 
-            <div className="grid grid-cols-2 gap-4 text-xs bg-gray-50 p-4 rounded-xl border border-gray-200">
-              <div>
-                <span className="text-gray-500 block">Patient Name:</span>
-                <strong className="text-sm">{patient.full_name}</strong>
-                {patient.patient_code && <span className="text-gray-500 block mt-0.5">ID: {patient.patient_code}</span>}
-                {patient.phone && <span className="text-gray-500 block">Phone: {patient.phone}</span>}
-              </div>
-              <div className="text-right">
-                <span className="text-gray-500 block">Attending Doctor:</span>
-                <strong className="text-sm">{showPrintModal.doctor_name || 'General Dentist'}</strong>
-                {showPrintModal.tooth_numbers && (
-                  <span className="text-gray-500 block mt-0.5">Teeth Treated: #{showPrintModal.tooth_numbers}</span>
-                )}
-              </div>
-            </div>
+      {showDentalRxPrint && (
+        <PrintableDentalRxModal
+          store={currentStore}
+          patient={patient}
+          treatment={showDentalRxPrint}
+          onClose={() => setShowDentalRxPrint(null)}
+        />
+      )}
 
-            {/* Line Items Table */}
-            <div className="border border-gray-200 rounded-xl overflow-hidden">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="bg-gray-100 border-b border-gray-200 text-gray-600 font-bold uppercase">
-                    <th className="py-2.5 px-3">Description</th>
-                    <th className="py-2.5 px-3 text-center">Type</th>
-                    <th className="py-2.5 px-3 text-right">Fee</th>
-                    <th className="py-2.5 px-3 text-center">Qty</th>
-                    <th className="py-2.5 px-3 text-right">Total</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {showPrintModal.items_detail && showPrintModal.items_detail.length > 0 ? (
-                    showPrintModal.items_detail.map((li, idx) => (
-                      <tr key={idx}>
-                        <td className="py-2.5 px-3 font-semibold">{li.name}</td>
-                        <td className="py-2.5 px-3 text-center capitalize text-gray-500">{li.type}</td>
-                        <td className="py-2.5 px-3 text-right">{formatCurrency(li.unit_price)}</td>
-                        <td className="py-2.5 px-3 text-center">{li.quantity}</td>
-                        <td className="py-2.5 px-3 text-right font-bold">{formatCurrency(li.total)}</td>
-                      </tr>
-                    ))
-                  ) : (
-                    <tr>
-                      <td className="py-2.5 px-3 font-semibold">{showPrintModal.procedure_name}</td>
-                      <td className="py-2.5 px-3 text-center text-gray-500">Service</td>
-                      <td className="py-2.5 px-3 text-right">{formatCurrency(showPrintModal.cost)}</td>
-                      <td className="py-2.5 px-3 text-center">1</td>
-                      <td className="py-2.5 px-3 text-right font-bold">{formatCurrency(showPrintModal.total_amount)}</td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+      {showPlanPrint && (
+        <PrintableTreatmentPlanModal
+          store={currentStore}
+          patient={patient}
+          entries={Object.values(chartEntries)}
+          onClose={() => setShowPlanPrint(false)}
+          formatCurrency={formatCurrency}
+        />
+      )}
 
-            {/* Financial Summary Breakdown */}
-            <div className="space-y-1.5 text-xs text-right max-w-xs ml-auto pt-2">
-              <div className="flex justify-between">
-                <span className="text-gray-500">Subtotal:</span>
-                <span className="font-semibold">{formatCurrency(showPrintModal.cost || showPrintModal.total_amount)}</span>
-              </div>
-              {showPrintModal.discount > 0 && (
-                <div className="flex justify-between text-rose-600">
-                  <span>Discount:</span>
-                  <span>-{formatCurrency(showPrintModal.discount)}</span>
-                </div>
-              )}
-              <div className="flex justify-between text-sm font-bold border-t border-gray-300 pt-1.5 text-black">
-                <span>Grand Total:</span>
-                <span>{formatCurrency(showPrintModal.total_amount)}</span>
-              </div>
-              <div className="flex justify-between text-emerald-600 font-semibold">
-                <span>Amount Paid:</span>
-                <span>{formatCurrency(showPrintModal.paid_amount)}</span>
-              </div>
-              <div className="flex justify-between text-sm font-bold border-t border-gray-200 pt-1.5">
-                <span className={showPrintModal.balance_amount > 0 ? 'text-rose-600' : 'text-gray-600'}>
-                  Balance Due:
-                </span>
-                <span className={showPrintModal.balance_amount > 0 ? 'text-rose-600' : 'text-gray-600'}>
-                  {formatCurrency(showPrintModal.balance_amount)}
-                </span>
-              </div>
-            </div>
+      {printLabOrder && (
+        <PrintableLabOrderModal
+          store={currentStore}
+          patient={patient}
+          order={printLabOrder}
+          onClose={() => setPrintLabOrder(null)}
+          formatCurrency={formatCurrency}
+        />
+      )}
 
-            {showPrintModal.prescription && (
-              <div className="p-3 bg-gray-50 rounded-xl border border-gray-200 text-xs">
-                <span className="font-bold text-gray-700 block mb-1">Prescription & Advice:</span>
-                <p className="text-gray-600 whitespace-pre-wrap">{showPrintModal.prescription}</p>
-              </div>
-            )}
+      {printConsent && (
+        <PrintableConsentModal
+          store={currentStore}
+          patient={patient}
+          consent={printConsent}
+          onClose={() => setPrintConsent(null)}
+        />
+      )}
 
-            <div className="flex items-center justify-between pt-4 border-t print:hidden">
-              <button
-                onClick={() => setShowPrintModal(null)}
-                className="px-4 py-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-xs font-bold text-gray-700"
-              >
-                Close
-              </button>
-              <button
-                onClick={() => window.print()}
-                className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 shadow"
-              >
-                <Printer size={14} /> Print Receipt
-              </button>
-            </div>
-          </div>
-        </div>
+      {showStatementPrint && (
+        <PrintablePatientStatementModal
+          store={currentStore}
+          patient={patient}
+          treatments={invoices}
+          payments={patientPayments}
+          onClose={() => setShowStatementPrint(false)}
+          formatCurrency={formatCurrency}
+        />
       )}
     </div>
   );

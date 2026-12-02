@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect, lazy, Suspense } from 'react';
 import { useApp } from '@/context/AppContext';
 import PageHeader from '@/components/PageHeader';
-import { Search, Trash2, Download, Plus, ScanBarcode, AlertTriangle, Package, Pencil, Upload, X, Box, BarChart2 } from 'lucide-react';
+import { Search, Trash2, Download, Plus, ScanBarcode, AlertTriangle, Package, Pencil, Upload, X, Box, BarChart2, Printer } from 'lucide-react';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -91,6 +91,8 @@ export default function InventoryPage() {
   const [showForm, setShowForm] = useState(false);
   const [editingItem, setEditingItem] = useState<string | null>(null);
   const [showScanner, setShowScanner] = useState(false);
+  const [showLabelModal, setShowLabelModal] = useState(false);
+  const [selectedLabelIds, setSelectedLabelIds] = useState<Record<string, boolean>>({});
   const defaultFormState = {
     name: '',
     category: '',
@@ -104,6 +106,7 @@ export default function InventoryPage() {
     base_unit: isGroceryMode ? 'KG' : 'Piece',
     wholesale_unit: '',
     conversion_factor: '1',
+    bulk_pricing_tiers: [] as { min_qty: string; price: string; unit_type: 'retail' | 'wholesale' }[],
     quantity: '',
     low_stock_threshold: '5',
     image_path: '',
@@ -187,6 +190,13 @@ export default function InventoryPage() {
       base_unit: item.base_unit || (isGroceryMode ? 'KG' : 'Piece'),
       wholesale_unit: item.wholesale_unit || '',
       conversion_factor: item.conversion_factor ? String(item.conversion_factor) : '1',
+      bulk_pricing_tiers: Array.isArray(item.bulk_pricing_tiers)
+        ? item.bulk_pricing_tiers.map((t: any) => ({
+            min_qty: String(t.min_qty ?? ''),
+            price: String(t.price ?? ''),
+            unit_type: t.unit_type === 'wholesale' ? 'wholesale' : 'retail',
+          }))
+        : [],
       quantity: String(item.quantity),
       low_stock_threshold: String(item.low_stock_threshold),
       image_path: item.image_path || '',
@@ -216,12 +226,21 @@ export default function InventoryPage() {
     }
     setIsSubmitting(true);
     try {
-      const parsedWholesalePrice = isGroceryMode && form.wholesale_unit.trim() && form.wholesale_price !== ''
+      const parsedWholesalePrice = form.wholesale_unit.trim() && form.wholesale_price !== ''
         ? Number(form.wholesale_price)
         : null;
-      const parsedConversionFactor = isGroceryMode && form.wholesale_unit.trim() && Number(form.conversion_factor) > 0
+      const parsedConversionFactor = form.wholesale_unit.trim() && Number(form.conversion_factor) > 0
         ? Number(form.conversion_factor)
         : 1;
+      const parsedBulkTiers = (form.bulk_pricing_tiers || [])
+        .map(t => ({
+          min_qty: Number(t.min_qty),
+          price: Number(t.price),
+          unit_type: t.unit_type === 'wholesale' && form.wholesale_unit.trim() ? 'wholesale' as const : 'retail' as const,
+        }))
+        .filter(t => Number.isFinite(t.min_qty) && t.min_qty > 0 && Number.isFinite(t.price) && t.price >= 0)
+        .sort((a, b) => a.min_qty - b.min_qty);
+
       const rawQty = Number(form.quantity || 0);
       if (tab === 'product' && !Number.isFinite(rawQty)) {
         toast.error('Please enter a valid quantity.');
@@ -240,12 +259,13 @@ export default function InventoryPage() {
           cost_price: parsedCostPrice,
           sell_price: parsedRetailPrice,
           retail_price: parsedRetailPrice,
-          ...(isGroceryMode && tab === 'product' ? {
-            allow_decimal_qty: Boolean(form.allow_decimal_qty),
+          ...(tab === 'product' ? {
+            allow_decimal_qty: isGroceryMode ? Boolean(form.allow_decimal_qty) : false,
             base_unit: form.base_unit.trim() || 'Piece',
             wholesale_unit: form.wholesale_unit.trim() || null,
             conversion_factor: parsedConversionFactor,
             wholesale_price: parsedWholesalePrice,
+            bulk_pricing_tiers: parsedBulkTiers.length > 0 ? parsedBulkTiers : null,
           } : {}),
           quantity: parsedQty,
           low_stock_threshold: parsedThreshold,
@@ -268,10 +288,11 @@ export default function InventoryPage() {
           sell_price: parsedRetailPrice,
           retail_price: parsedRetailPrice,
           allow_decimal_qty: isGroceryMode && tab === 'product' ? Boolean(form.allow_decimal_qty) : false,
-          base_unit: isGroceryMode && tab === 'product' ? (form.base_unit.trim() || 'Piece') : 'Piece',
-          wholesale_unit: isGroceryMode && tab === 'product' ? (form.wholesale_unit.trim() || null) : null,
-          conversion_factor: isGroceryMode && tab === 'product' ? parsedConversionFactor : 1,
-          wholesale_price: isGroceryMode && tab === 'product' ? parsedWholesalePrice : null,
+          base_unit: tab === 'product' ? (form.base_unit.trim() || 'Piece') : 'Piece',
+          wholesale_unit: tab === 'product' ? (form.wholesale_unit.trim() || null) : null,
+          conversion_factor: tab === 'product' ? parsedConversionFactor : 1,
+          wholesale_price: tab === 'product' ? parsedWholesalePrice : null,
+          bulk_pricing_tiers: tab === 'product' && parsedBulkTiers.length > 0 ? parsedBulkTiers : null,
           quantity: parsedQty,
           low_stock_threshold: parsedThreshold,
           is_active: true,
@@ -569,9 +590,24 @@ export default function InventoryPage() {
       <PageHeader
         title="Inventory Management"
         rightAction={
-          <button onClick={handleDownloadExcel} className="p-2 text-muted-foreground hover:text-foreground transition-colors hidden sm:block capitalize">
-            <Download size={20} />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const init: Record<string, boolean> = {};
+                filtered.filter(i => i.type === 'product').slice(0, 24).forEach(i => { init[i.id] = true; });
+                setSelectedLabelIds(init);
+                setShowLabelModal(true);
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card border border-border text-xs font-bold text-foreground hover:bg-muted transition-colors shadow-sm"
+            >
+              <Printer size={15} />
+              <span className="hidden sm:inline">Shelf Labels</span>
+            </button>
+            <button onClick={handleDownloadExcel} className="p-2 text-muted-foreground hover:text-foreground transition-colors hidden sm:block capitalize">
+              <Download size={20} />
+            </button>
+          </div>
         }
       />
 
@@ -955,22 +991,24 @@ export default function InventoryPage() {
                   </div>
                 </div>
 
-                {tab === 'product' && isGroceryMode && (
+                {tab === 'product' && (
                   <div className="p-4 rounded-2xl border border-primary/20 bg-primary/5 space-y-4">
                     <div className="flex items-center justify-between">
                       <div>
-                        <span className="text-xs font-bold text-foreground block">Grocery / Bulk Unit Configuration</span>
+                        <span className="text-xs font-bold text-foreground block">Retail &amp; Wholesale Unit Configuration</span>
                         <span className="text-[11px] text-muted-foreground">Track stock in Base Units and optionally sell in Wholesale Units</span>
                       </div>
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={form.allow_decimal_qty}
-                          onChange={e => setForm(f => ({ ...f, allow_decimal_qty: e.target.checked }))}
-                          className="w-4 h-4 rounded border-input text-primary focus:ring-primary"
-                        />
-                        <span className="text-xs font-bold text-foreground">Allow Decimal Qty (0.2, 0.5)</span>
-                      </label>
+                      {isGroceryMode && (
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={form.allow_decimal_qty}
+                            onChange={e => setForm(f => ({ ...f, allow_decimal_qty: e.target.checked }))}
+                            className="w-4 h-4 rounded border-input text-primary focus:ring-primary"
+                          />
+                          <span className="text-xs font-bold text-foreground">Allow Decimal Qty (0.2, 0.5)</span>
+                        </label>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-2 gap-3">
@@ -1036,6 +1074,99 @@ export default function InventoryPage() {
                         </div>
                       </div>
                     )}
+
+                    {/* Bulk Quantity Pricing Tiers */}
+                    <div className="pt-3 border-t border-border/50 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <span className="text-[11px] font-bold text-foreground block">Bulk Quantity Pricing Tiers (Optional)</span>
+                          <span className="text-[10px] text-muted-foreground">Auto-discount when cart qty reaches threshold (protected by cost guard)</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setForm(f => ({
+                            ...f,
+                            bulk_pricing_tiers: [...(f.bulk_pricing_tiers || []), { min_qty: '5', price: '', unit_type: 'retail' }]
+                          }))}
+                          className="px-2.5 py-1 rounded-lg bg-primary/10 text-primary text-[11px] font-bold hover:bg-primary/20 transition-colors"
+                        >
+                          + Add Tier
+                        </button>
+                      </div>
+
+                      {(form.bulk_pricing_tiers || []).map((tier, tIdx) => {
+                        const factor = tier.unit_type === 'wholesale' && form.wholesale_unit.trim()
+                          ? Math.max(0.001, Number(form.conversion_factor) || 1)
+                          : 1;
+                        const minCost = (Number(form.cost_price) || 0) * factor;
+                        const belowCost = tier.price !== '' && Number(tier.price) < minCost;
+                        return (
+                          <div key={tIdx} className="grid grid-cols-12 gap-2 items-center bg-background/80 p-2 rounded-xl border border-border/60">
+                            <div className="col-span-3">
+                              <input
+                                type="number"
+                                min="1"
+                                step="any"
+                                value={tier.min_qty}
+                                onChange={e => setForm(f => ({
+                                  ...f,
+                                  bulk_pricing_tiers: f.bulk_pricing_tiers.map((x, idx) => idx === tIdx ? { ...x, min_qty: e.target.value } : x)
+                                }))}
+                                placeholder="Min Qty"
+                                className="w-full px-2 h-8 rounded-lg border border-input bg-background text-xs font-semibold"
+                              />
+                            </div>
+                            <div className="col-span-4">
+                              <select
+                                value={tier.unit_type}
+                                onChange={e => setForm(f => ({
+                                  ...f,
+                                  bulk_pricing_tiers: f.bulk_pricing_tiers.map((x, idx) => idx === tIdx ? { ...x, unit_type: e.target.value === 'wholesale' ? 'wholesale' : 'retail' } : x)
+                                }))}
+                                className="w-full px-2 h-8 rounded-lg border border-input bg-background text-xs font-semibold"
+                              >
+                                <option value="retail">Retail ({form.base_unit || 'Piece'})</option>
+                                {form.wholesale_unit.trim() && (
+                                  <option value="wholesale">Wholesale ({form.wholesale_unit})</option>
+                                )}
+                              </select>
+                            </div>
+                            <div className="col-span-4">
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                value={tier.price}
+                                onChange={e => setForm(f => ({
+                                  ...f,
+                                  bulk_pricing_tiers: f.bulk_pricing_tiers.map((x, idx) => idx === tIdx ? { ...x, price: e.target.value } : x)
+                                }))}
+                                placeholder={`Tier Price${minCost > 0 ? ` (≥${minCost.toFixed(2)})` : ''}`}
+                                className={`w-full px-2 h-8 rounded-lg border bg-background text-xs font-semibold ${belowCost ? 'border-destructive text-destructive' : 'border-input'}`}
+                              />
+                            </div>
+                            <div className="col-span-1 flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() => setForm(f => ({
+                                  ...f,
+                                  bulk_pricing_tiers: f.bulk_pricing_tiers.filter((_, idx) => idx !== tIdx)
+                                }))}
+                                className="p-1 text-destructive hover:bg-destructive/10 rounded-lg"
+                                title="Remove tier"
+                              >
+                                <X size={14} />
+                              </button>
+                            </div>
+                            {belowCost && (
+                              <div className="col-span-12 text-[10px] font-semibold text-destructive">
+                                Warning: Tier price is below unit cost ({formatCurrency(minCost)}). Checkout will block unless overridden.
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
@@ -1104,6 +1235,91 @@ export default function InventoryPage() {
             onClose={() => setShowScanner(false)}
           />
         </Suspense>
+      )}
+
+      {/* Shelf Price & Barcode Label Generator Modal */}
+      {showLabelModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl bg-card rounded-2xl border border-border shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-border bg-muted/10">
+              <div>
+                <h3 className="text-lg font-bold text-foreground">Barcode &amp; Shelf Price Tag Generator</h3>
+                <p className="text-xs text-muted-foreground">Select items to print clean shelf labels with Retail &amp; Wholesale prices.</p>
+              </div>
+              <button type="button" onClick={() => setShowLabelModal(false)} className="w-8 h-8 rounded-full bg-background border border-border flex items-center justify-center text-muted-foreground hover:text-foreground">
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto space-y-2 flex-1">
+              {filtered.filter(i => i.type === 'product').map(it => (
+                <label key={it.id} className="flex items-center justify-between p-2.5 rounded-xl border border-border/60 hover:bg-muted/30 cursor-pointer text-xs">
+                  <div className="flex items-center gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedLabelIds[it.id])}
+                      onChange={e => setSelectedLabelIds(prev => ({ ...prev, [it.id]: e.target.checked }))}
+                      className="rounded border-input"
+                    />
+                    <div>
+                      <span className="font-bold text-foreground block">{it.name}</span>
+                      <span className="text-[11px] font-mono text-muted-foreground">{it.barcode || it.item_code || 'No SKU'}</span>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <span className="font-bold text-foreground block">{formatCurrency(it.retail_price ?? it.sell_price)} / {it.base_unit || 'Piece'}</span>
+                    {it.wholesale_unit && it.wholesale_price ? (
+                      <span className="text-[10px] font-bold text-primary">{formatCurrency(it.wholesale_price)} / {it.wholesale_unit}</span>
+                    ) : null}
+                  </div>
+                </label>
+              ))}
+            </div>
+            <div className="px-6 py-4 border-t border-border bg-muted/10 flex justify-end gap-2">
+              <button type="button" onClick={() => setShowLabelModal(false)} className="px-4 py-2 rounded-xl bg-muted text-foreground text-xs font-bold">
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const chosen = filtered.filter(i => i.type === 'product' && selectedLabelIds[i.id]);
+                  if (chosen.length === 0) {
+                    toast.error('Select at least one item to print labels');
+                    return;
+                  }
+                  const labelsHtml = chosen.map(it => `
+                    <div class="label-card">
+                      <div class="store">${currentStore?.store_name || (currentStore as any)?.name || ''}</div>
+                      <div class="name">${it.name}</div>
+                      <div class="code">${it.barcode || it.item_code || ''}</div>
+                      <div class="price">${formatCurrency(it.retail_price ?? it.sell_price)} <span>/ ${it.base_unit || 'Piece'}</span></div>
+                      ${it.wholesale_unit && it.wholesale_price ? `<div class="ws">Wholesale: ${formatCurrency(it.wholesale_price)} / ${it.wholesale_unit}</div>` : ''}
+                    </div>`).join('');
+                  const win = window.open('', '_blank', 'width=900,height=700');
+                  if (!win) return toast.error('Allow popups to print shelf labels');
+                  win.document.open();
+                  win.document.write(`<!doctype html><html><head><title>Shelf Labels</title>
+                    <style>
+                      body { font-family: system-ui, sans-serif; padding: 16px; margin: 0; }
+                      .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+                      .label-card { border: 1px dashed #374151; padding: 10px; border-radius: 6px; break-inside: avoid; }
+                      .store { font-size: 9px; text-transform: uppercase; color: #6b7280; font-weight: 700; }
+                      .name { font-size: 13px; font-weight: 800; margin: 3px 0; color: #111827; }
+                      .code { font-family: monospace; font-size: 11px; letter-spacing: 0.08em; color: #374151; margin-bottom: 6px; }
+                      .price { font-size: 17px; font-weight: 900; color: #111827; }
+                      .price span { font-size: 11px; font-weight: 600; color: #4b5563; }
+                      .ws { font-size: 10px; font-weight: 700; color: #1d4ed8; margin-top: 3px; }
+                      @media print { body { padding: 6px; } }
+                    </style>
+                  </head><body><div class="grid">${labelsHtml}</div><div style="margin-top:16px;text-align:center;font-size:10px;color:#6b7280;">Powered by Maaldhis</div><script>window.onload=function(){window.print();};</script></body></html>`);
+                  win.document.close();
+                }}
+                className="px-5 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-bold flex items-center gap-1.5 shadow-sm"
+              >
+                <Printer size={14} /> Print Labels
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       <AlertDialog open={!!deleteTarget} onOpenChange={(open) => !open && setDeleteTarget(null)}>

@@ -91,6 +91,8 @@ Route::prefix('admin')->middleware(['auth', 'admin', 'role:super_admin'])->group
     Route::get('/stores', fn() => Inertia::render('admin/AdminStoresPage'));
     Route::get('/business-models', fn() => Inertia::render('admin/AdminBusinessModelsPage'));
     Route::get('/licenses', fn() => Inertia::render('admin/AdminLicensesPage'));
+    Route::get('/license-billing', fn() => Inertia::render('admin/AdminLicenseBillingPage'));
+    Route::get('/audit-history', fn() => Inertia::render('admin/AdminAuditHistoryPage'));
     Route::get('/subscriptions', fn() => Inertia::render('admin/AdminSubscriptionsPage'));
     Route::get('/payments', fn() => Inertia::render('admin/AdminPaymentsPage'));
     Route::get('/users', fn() => Inertia::render('admin/AdminUsersPage'));
@@ -100,6 +102,9 @@ Route::prefix('admin')->middleware(['auth', 'admin', 'role:super_admin'])->group
     Route::get('/settings', fn() => Inertia::render('admin/AdminSettingsPage'));
     Route::get('/exchange-rates', fn() => Inertia::render('admin/AdminExchangeRatesPage'));
     Route::get('/mpesa-settings', fn() => Inertia::render('admin/AdminMpesaSettingsPage'));
+    Route::get('/audit-logs', fn() => Inertia::render('admin/AdminAuditLogsPage'));
+    Route::get('/announcements', fn() => Inertia::render('admin/AdminAnnouncementsPage'));
+    Route::get('/system-health', fn() => Inertia::render('admin/AdminSystemHealthPage'));
 });
 
 // ============================================================
@@ -132,8 +137,10 @@ Route::middleware(['auth', 'block_admin', 'role:owner,admin,accountant,cashier,i
     Route::get('/suppliers', fn() => Inertia::render('SuppliersPage'));
     Route::get('/purchases', fn() => Inertia::render('PurchasesPage'));
     Route::get('/receipt-history', fn() => Inertia::render('ReceiptHistoryPage'));
+    Route::get('/quotes-deliveries', fn() => Inertia::render('QuotationsPage'));
     Route::get('/stock-transfers', fn() => Inertia::render('StockTransfersPage'));
     Route::get('/stock-report', fn() => Inertia::render('StockReportPage'));
+    Route::get('/shift-close', fn() => Inertia::render('ShiftCloseZReportPage'));
     Route::get('/patients', fn() => Inertia::render('dental/PatientsPage'));
     Route::get('/dental/patients/{id}', [\App\Http\Controllers\PatientController::class, 'showPage']);
     Route::get('/patients/{id}', [\App\Http\Controllers\PatientController::class, 'showPage']);
@@ -143,6 +150,10 @@ Route::middleware(['auth', 'block_admin', 'role:owner,admin,accountant,cashier,i
     Route::get('/dental-catalog', fn() => Inertia::render('dental/DentalCatalogPage'));
     Route::get('/dental-doctors', fn() => Inertia::render('dental/DoctorsPage'));
     Route::get('/doctors', fn() => Inertia::render('dental/DoctorsPage'));
+    Route::get('/dental/reports/procedures', fn() => Inertia::render('dental/reports/ProcedureRevenuePage'));
+    Route::get('/dental/reports/doctors', fn() => Inertia::render('dental/reports/DoctorProductionPage'));
+    Route::get('/dental/reports/balances', fn() => Inertia::render('dental/reports/PatientBalancesPage'));
+    Route::get('/dental/reports/supplies', fn() => Inertia::render('dental/reports/SuppliesUsagePage'));
     Route::get('/pharmacy', fn() => Inertia::render('pharmacy/PharmacyDashboardPage'));
     Route::get('/pharmacy/dashboard', fn() => Inertia::render('pharmacy/PharmacyDashboardPage'));
     Route::get('/pharmacy/pos', fn() => Inertia::render('pharmacy/PharmacyPosPage'));
@@ -174,6 +185,7 @@ Route::middleware(['auth', 'block_admin', 'role:owner,admin,accountant,cashier,i
         Route::get('/payment-accounts', fn() => Inertia::render('PaymentAccountsPage'));
         Route::get('/store-edit', fn() => Inertia::render('StoreEditPage'));
         Route::get('/preferences', fn() => Inertia::render('PreferencesPage'));
+        Route::get('/activity-log', fn() => Inertia::render('StoreActivityLogPage'));
     });
 
     // HRM, Biometric Devices & Smart Attendance Module (Dedicated Individual Pages)

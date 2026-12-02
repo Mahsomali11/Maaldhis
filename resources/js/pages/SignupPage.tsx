@@ -37,7 +37,7 @@ export default function SignupPage() {
     storeName: '',
     storePhone: '',
     storeLocation: '',
-    currency: 'KSh',
+    currency: '$',
     businessType: 'standard_retail' as string,
   });
 
@@ -594,17 +594,6 @@ export default function SignupPage() {
                   {errors.businessType && (
                     <p className="text-xs text-destructive font-medium">{errors.businessType}</p>
                   )}
-                </div>
-
-                <div className="space-y-2">
-                  <label className="text-xs font-bold text-muted-foreground  capitalize tracking-wider">Primary Currency</label>
-                  <select
-                    value={data.currency}
-                    onChange={e => setData('currency', e.target.value)}
-                    className="w-full px-4 h-11 rounded-md border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-all shadow-sm appearance-none"
-                  >
-                    {CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
-                  </select>
                 </div>
 
                 {/* Plan Packages + 14-Day Free Trial Selector */}

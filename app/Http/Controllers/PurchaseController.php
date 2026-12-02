@@ -131,7 +131,7 @@ class PurchaseController extends Controller
             ];
         }
 
-        if (!$isGroceryStore) {
+        if ($isDentalStore || (!$isGroceryStore && empty($item?->wholesale_unit) && ($pi->unit_type ?? 'base') !== 'wholesale')) {
             $qty = round((float) $pi->quantity, $isDentalStore ? 2 : 0);
             return [
                 'unit_type' => 'base',
@@ -639,6 +639,89 @@ class PurchaseController extends Controller
         }
     }
 
+    public function addSupplierCredit(Request $request)
+    {
+        $request->validate([
+            'store_id' => 'required|uuid|exists:stores,id',
+            'supplier_id' => 'nullable|uuid',
+            'supplier_name' => 'nullable|string|max:255',
+            'supplier_phone' => 'nullable|string|max:50',
+            'amount' => 'required|numeric|min:0.01',
+            'note' => 'nullable|string|max:1000',
+        ]);
+
+        $supplierId = trim((string) ($request->supplier_id ?? ''));
+        $supplierName = trim((string) ($request->supplier_name ?? ''));
+        $supplierPhone = trim((string) ($request->supplier_phone ?? ''));
+
+        if ($supplierId === '' && $supplierName === '') {
+            return response()->json([
+                'error' => 'Please select a supplier or enter a supplier name.',
+            ], 422);
+        }
+
+        try {
+            DB::beginTransaction();
+
+            if ($supplierId !== '') {
+                $supplier = Supplier::where('id', $supplierId)
+                    ->where('store_id', $request->store_id)
+                    ->first();
+
+                if (!$supplier) {
+                    DB::rollBack();
+                    return response()->json([
+                        'error' => 'Selected supplier was not found in the active store.',
+                    ], 404);
+                }
+            } else {
+                $supplier = Supplier::where('store_id', $request->store_id)
+                    ->whereRaw('LOWER(name) = ?', [strtolower($supplierName)])
+                    ->first();
+
+                if (!$supplier) {
+                    $supplier = Supplier::create([
+                        'store_id' => $request->store_id,
+                        'supplier_code' => 'SUP-' . strtoupper(Str::random(6)),
+                        'name' => $supplierName,
+                        'phone' => $supplierPhone,
+                    ]);
+                }
+            }
+
+            $amount = round((float) $request->amount, 2);
+            $note = trim((string) ($request->note ?? ''));
+
+            $purchase = Purchase::create([
+                'store_id' => $request->store_id,
+                'reference_no' => 'SUP-CR-' . strtoupper(Str::random(6)),
+                'supplier_id' => $supplier->id,
+                'user_id' => $request->user()->id,
+                'date' => now()->toDateString(),
+                'total_amount' => $amount,
+                'paid_amount' => 0,
+                'status' => 'Pending',
+                'notes' => $note !== '' ? $note : 'Manual supplier credit record',
+            ]);
+
+            app(\App\Services\AccountingService::class)->postSupplierCreditJournal(
+                $purchase,
+                (string) $request->user()->id
+            );
+
+            DB::commit();
+
+            return response()->json([
+                'success' => true,
+                'purchase' => $purchase,
+                'supplier' => $supplier,
+            ], 201);
+        } catch (\Exception $e) {
+            DB::rollBack();
+            return response()->json(['error' => $e->getMessage()], 500);
+        }
+    }
+
     public function deletePurchase(Request $request, $id = null)
     {
         $purchaseId = $id ?? $request->input('purchase_id') ?? $request->input('id');
@@ -862,14 +945,15 @@ class PurchaseController extends Controller
             $itemWholesaleFactor = max(0.001, (float) ($inventoryItem->conversion_factor ?? 1.0));
             $baseUnitLabel = $meta['base_unit_label'] ?? ($isGroceryStore ? ($inventoryItem->base_unit ?: 'KG') : ($itemIsDental ? 'Unit' : 'Piece'));
 
-            $returnUnitType = $isGroceryStore
+            $supportsWholesaleUnit = !$itemIsDental && !$itemIsPharmacy && ($isGroceryStore || !empty($inventoryItem->wholesale_unit) || $lineUnitType === 'wholesale');
+            $returnUnitType = $supportsWholesaleUnit
                 ? ($reqItem['return_unit_type'] ?? $lineUnitType)
                 : ($itemIsPharmacy ? $lineUnitType : 'base');
 
             $returnFactor = $itemIsPharmacy
                 ? max(0.001, (float) ($reqItem['return_conversion_factor'] ?? $lineFactor))
-                : (($isGroceryStore && $returnUnitType === 'wholesale' && !empty($inventoryItem->wholesale_unit))
-                    ? $itemWholesaleFactor
+                : (($supportsWholesaleUnit && $returnUnitType === 'wholesale' && (!empty($inventoryItem->wholesale_unit) || $lineFactor > 1.0))
+                    ? ($itemWholesaleFactor > 1.0 ? $itemWholesaleFactor : $lineFactor)
                     : 1.0);
 
             $returnBaseQty = round($returnQty * $returnFactor, $qtyPrecision);
@@ -1055,10 +1139,20 @@ class PurchaseController extends Controller
 
             DB::commit();
 
+            $updatedPurchase = Purchase::with('items')->find($purchase->id);
+            $remainingSupplierBalance = max(0.0, round((float) $updatedPurchase->total_amount - (float) $updatedPurchase->paid_amount, 2));
+            $payableReduction = max(0.0, round((float) $totalReturnFinancialValue - (float) $refundedCashAmount, 2));
+
             return response()->json([
                 'success' => true,
                 'message' => 'Purchase return processed successfully.',
-                'purchase' => Purchase::with('items')->find($purchase->id),
+                'purchase' => $updatedPurchase,
+                'return_summary' => [
+                    'returned_amount' => round((float) $totalReturnFinancialValue, 2),
+                    'refunded_cash_amount' => round((float) $refundedCashAmount, 2),
+                    'payable_reduction' => $payableReduction,
+                    'remaining_supplier_balance' => $remainingSupplierBalance,
+                ],
             ]);
         } catch (\Exception $e) {
             DB::rollBack();

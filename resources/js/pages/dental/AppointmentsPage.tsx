@@ -52,6 +52,7 @@ export default function AppointmentsPage() {
       patient_phone: '',
       doctor_id: defaultDoctor ? defaultDoctor.id : '',
       doctor_name: defaultDoctor ? defaultDoctor.name : (user?.full_name || 'Dr. On Duty'),
+      chair_name: 'Chair 1',
       service_id: '',
       appointment_date: todayStr,
       appointment_time: '09:00',
@@ -68,6 +69,7 @@ export default function AppointmentsPage() {
     patient_phone: '',
     doctor_id: '',
     doctor_name: user?.full_name || 'Dr. On Duty',
+    chair_name: 'Chair 1',
     service_id: '',
     appointment_date: todayStr,
     appointment_time: '09:00',
@@ -247,6 +249,7 @@ export default function AppointmentsPage() {
       patient_phone: appt.patient_phone || '',
       doctor_id: appt.doctor_id || '',
       doctor_name: appt.doctor_name || '',
+      chair_name: appt.chair_name || 'Chair 1',
       service_id: appt.service_id || '',
       appointment_date: String(appt.appointment_date || todayStr).split('T')[0],
       appointment_time: appt.appointment_time || '09:00',
@@ -274,6 +277,7 @@ export default function AppointmentsPage() {
       patient_phone: form.patient_phone.trim(),
       doctor_id: form.doctor_id || null,
       doctor_name: form.doctor_name.trim(),
+      chair_name: form.chair_name?.trim() || null,
       service_id: form.service_id || null,
       appointment_date: form.appointment_date,
       appointment_time: form.appointment_time,
@@ -359,10 +363,13 @@ export default function AppointmentsPage() {
         return 'bg-blue-500/15 text-blue-500 border-blue-500/30';
       case 'checked_in':
         return 'bg-amber-500/15 text-amber-500 border-amber-500/30';
+      case 'in_chair':
       case 'in_progress':
         return 'bg-purple-500/15 text-purple-500 border-purple-500/30';
       case 'completed':
         return 'bg-emerald-500/15 text-emerald-500 border-emerald-500/30';
+      case 'no_show':
+        return 'bg-orange-500/15 text-orange-500 border-orange-500/30';
       case 'cancelled':
         return 'bg-red-500/15 text-red-500 border-red-500/30';
       default:
@@ -371,7 +378,7 @@ export default function AppointmentsPage() {
   };
 
   const todayCount = appointments.filter(a => String(a.appointment_date || '').split('T')[0] === todayStr).length;
-  const waitingCount = appointments.filter(a => a.status === 'checked_in' || a.status === 'in_progress').length;
+  const waitingCount = appointments.filter(a => a.status === 'checked_in' || a.status === 'in_chair' || a.status === 'in_progress').length;
   const completedCount = appointments.filter(a => a.status === 'completed').length;
 
   return (
@@ -488,8 +495,9 @@ export default function AppointmentsPage() {
               <option value="all">All Statuses</option>
               <option value="scheduled">Scheduled</option>
               <option value="checked_in">Checked In</option>
-              <option value="in_progress">In Chair / Progress</option>
+              <option value="in_chair">In Chair</option>
               <option value="completed">Completed</option>
+              <option value="no_show">No Show</option>
               <option value="cancelled">Cancelled</option>
             </select>
           </div>
@@ -504,7 +512,7 @@ export default function AppointmentsPage() {
                   <th className="py-3.5 px-4 text-xs font-bold text-muted-foreground uppercase tracking-wider">Date & Time</th>
                   <th className="py-3.5 px-4 text-xs font-bold text-muted-foreground uppercase tracking-wider">Patient</th>
                   <th className="py-3.5 px-4 text-xs font-bold text-muted-foreground uppercase tracking-wider">Procedure / Reason</th>
-                  <th className="py-3.5 px-4 text-xs font-bold text-muted-foreground uppercase tracking-wider">Dentist</th>
+                  <th className="py-3.5 px-4 text-xs font-bold text-muted-foreground uppercase tracking-wider">Dentist & Chair</th>
                   <th className="py-3.5 px-4 text-xs font-bold text-muted-foreground uppercase tracking-wider">Status</th>
                   <th className="py-3.5 px-4 text-xs font-bold text-muted-foreground uppercase tracking-wider text-right">Actions</th>
                 </tr>
@@ -544,7 +552,12 @@ export default function AppointmentsPage() {
                         {appt.notes && <div className="text-xs text-muted-foreground truncate max-w-xs">{appt.notes}</div>}
                       </td>
                       <td className="py-3.5 px-4 text-sm text-muted-foreground">
-                        {appt.doctor_name || '—'}
+                        <div className="font-medium text-foreground">{appt.doctor_name || '—'}</div>
+                        {appt.chair_name && (
+                          <span className="inline-block mt-0.5 px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-500 text-[10px] font-bold">
+                            {appt.chair_name}
+                          </span>
+                        )}
                       </td>
                       <td className="py-3.5 px-4">
                         <span className={`px-2.5 py-1 rounded-full text-xs font-bold border capitalize ${statusBadge(appt.status)}`}>
@@ -554,22 +567,30 @@ export default function AppointmentsPage() {
                       <td className="py-3.5 px-4 text-right">
                         <div className="flex items-center justify-end gap-1.5 flex-wrap">
                           {appt.status === 'scheduled' && (
-                            <button
-                              onClick={() => updateStatus(appt, 'checked_in')}
-                              className="px-2.5 py-1 rounded bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 text-xs font-bold"
-                            >
-                              Check In
-                            </button>
+                            <>
+                              <button
+                                onClick={() => updateStatus(appt, 'checked_in')}
+                                className="px-2.5 py-1 rounded bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 text-xs font-bold"
+                              >
+                                Check In
+                              </button>
+                              <button
+                                onClick={() => updateStatus(appt, 'no_show')}
+                                className="px-2 py-1 rounded bg-orange-500/15 text-orange-500 hover:bg-orange-500/25 text-xs font-bold"
+                              >
+                                No Show
+                              </button>
+                            </>
                           )}
                           {appt.status === 'checked_in' && (
                             <button
-                              onClick={() => updateStatus(appt, 'in_progress')}
+                              onClick={() => updateStatus(appt, 'in_chair')}
                               className="px-2.5 py-1 rounded bg-purple-500/15 text-purple-500 hover:bg-purple-500/25 text-xs font-bold flex items-center gap-1"
                             >
-                              <PlayCircle size={12} /> Start
+                              <PlayCircle size={12} /> In Chair
                             </button>
                           )}
-                          {(appt.status === 'checked_in' || appt.status === 'in_progress' || appt.status === 'scheduled') && (
+                          {(appt.status === 'checked_in' || appt.status === 'in_chair' || appt.status === 'in_progress' || appt.status === 'scheduled') && (
                             <button
                               onClick={() => updateStatus(appt, 'completed')}
                               className="px-2.5 py-1 rounded bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/25 text-xs font-bold"
@@ -743,6 +764,20 @@ export default function AppointmentsPage() {
                   )}
                 </div>
                 <div>
+                  <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-1">Chair / Operatory</label>
+                  <select
+                    value={form.chair_name}
+                    onChange={e => setForm({ ...form, chair_name: e.target.value })}
+                    className="w-full px-3.5 h-10 rounded-lg border border-input bg-background text-sm text-foreground"
+                  >
+                    <option value="Chair 1">Chair 1</option>
+                    <option value="Chair 2">Chair 2</option>
+                    <option value="Chair 3">Chair 3</option>
+                    <option value="Surgery Room">Surgery Room</option>
+                    <option value="Hygiene Bay">Hygiene Bay</option>
+                  </select>
+                </div>
+                <div>
                   <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-1">Status</label>
                   <select
                     value={form.status}
@@ -751,8 +786,9 @@ export default function AppointmentsPage() {
                   >
                     <option value="scheduled">Scheduled</option>
                     <option value="checked_in">Checked In</option>
-                    <option value="in_progress">In Chair / In Progress</option>
+                    <option value="in_chair">In Chair</option>
                     <option value="completed">Completed</option>
+                    <option value="no_show">No Show</option>
                     <option value="cancelled">Cancelled</option>
                   </select>
                 </div>

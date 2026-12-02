@@ -54,6 +54,8 @@ export interface Customer {
   customer_code: string;
   name: string;
   phone: string;
+  customer_type?: 'retail' | 'wholesale';
+  credit_limit?: number | null;
   address: string;
   created_at: string;
 }
@@ -66,6 +68,12 @@ export interface Supplier {
   phone: string;
   address: string;
   created_at: string;
+}
+
+export interface BulkPricingTier {
+  min_qty: number;
+  price: number;
+  unit_type: 'retail' | 'wholesale';
 }
 
 export interface Item {
@@ -91,6 +99,7 @@ export interface Item {
   conversion_factor?: number;
   wholesale_price?: number | null;
   retail_price?: number | null;
+  bulk_pricing_tiers?: BulkPricingTier[] | null;
   created_at: string;
 }
 
@@ -117,6 +126,7 @@ export interface Sale {
   customer_id: string | null;
   staff_user_id: string;
   sale_type: 'cash' | 'credit' | 'mixed';
+  pricing_tier?: 'retail' | 'wholesale' | 'mixed';
   subtotal: number;
   discount: number;
   tax: number;
@@ -143,6 +153,10 @@ export interface SaleItem {
   item_id: string;
   item_name?: string;
   quantity: number;
+  unit_type?: 'retail' | 'wholesale';
+  unit_name?: string | null;
+  conversion_factor?: number;
+  deducted_base_quantity?: number;
   cost_price: number;
   sell_price: number;
   line_total: number;
@@ -273,6 +287,28 @@ export interface CartItem {
   unit_price?: number;
   conversion_factor?: number;
   base_quantity?: number;
+  applied_bulk_tier?: number | null;
+  manual_price?: boolean;
+}
+
+export interface Quotation {
+  id: string;
+  store_id: string;
+  quotation_no: string;
+  doc_type?: 'quote' | 'delivery';
+  customer_id?: string | null;
+  customer_name?: string | null;
+  pricing_tier: 'retail' | 'wholesale' | 'mixed';
+  subtotal: number;
+  discount: number;
+  tax: number;
+  total: number;
+  valid_until?: string | null;
+  status: string;
+  converted_sale_id?: string | null;
+  notes?: string | null;
+  items: any[];
+  created_at: string;
 }
 
 export interface StaffAccount {
@@ -341,6 +377,8 @@ export interface Patient {
   assigned_doctor_id?: string | null;
   assigned_doctor_name?: string | null;
   notes?: string;
+  next_recall_date?: string | null;
+  recall_notes?: string | null;
   created_at: string;
   invoices?: DentalTreatment[];
   treatments?: DentalTreatment[];
@@ -358,12 +396,13 @@ export interface Appointment {
   patient_phone?: string;
   doctor_id?: string | null;
   doctor_name?: string;
+  chair_name?: string | null;
   service_id?: string | null;
   appointment_date: string;
   appointment_time?: string;
   duration_minutes?: number;
   reason?: string;
-  status: 'scheduled' | 'checked_in' | 'in_progress' | 'completed' | 'cancelled';
+  status: 'scheduled' | 'checked_in' | 'in_chair' | 'in_progress' | 'completed' | 'cancelled' | 'no_show';
   notes?: string;
   created_by?: string | null;
   created_at: string;
@@ -390,16 +429,61 @@ export interface DentalChartEntry {
   id: string;
   store_id: string;
   patient_id: string;
+  dentition_type?: 'adult' | 'pediatric';
   tooth_number: number;
+  tooth_code?: string;
+  fdi_number?: string;
   tooth_name?: string;
   condition_status: 'healthy' | 'caries' | 'filled' | 'crown' | 'root_canal' | 'missing' | 'extraction_needed' | 'implant';
   surface?: string;
+  surfaces?: string[];
   diagnosis?: string;
+  icd_code?: string;
   treatment_plan?: string;
+  cdt_code?: string;
   notes?: string;
+  radiograph_notes?: string;
   updated_by?: string | null;
   created_at: string;
   updated_at?: string;
+}
+
+export interface DentalToothHistory {
+  id: string;
+  store_id: string;
+  patient_id: string;
+  dentition_type: 'adult' | 'pediatric';
+  tooth_number: number;
+  tooth_code?: string | null;
+  fdi_number?: string | null;
+  condition_status: string;
+  surface?: string | null;
+  diagnosis?: string | null;
+  icd_code?: string | null;
+  treatment_plan?: string | null;
+  cdt_code?: string | null;
+  radiograph_notes?: string | null;
+  clinical_notes?: string | null;
+  recorded_by_name?: string | null;
+  created_at: string;
+}
+
+export interface DentalTreatmentPlan {
+  id: string;
+  store_id: string;
+  patient_id: string;
+  patient_name: string;
+  doctor_name?: string | null;
+  title: string;
+  stage_number: number;
+  total_stages: number;
+  tooth_numbers?: string | null;
+  cdt_code?: string | null;
+  estimated_cost: number;
+  status: 'planned' | 'in_progress' | 'completed';
+  target_date?: string | null;
+  notes?: string | null;
+  created_at: string;
 }
 
 export interface TreatmentLineItem {
@@ -408,6 +492,7 @@ export interface TreatmentLineItem {
   item_id?: string;
   name: string;
   category?: string;
+  cdt_code?: string;
   tooth_number?: string;
   unit_price: number;
   quantity: number;
@@ -422,12 +507,17 @@ export interface DentalTreatment {
   patient_name: string;
   appointment_id?: string | null;
   invoice_no?: string;
+  idempotency_key?: string | null;
   tooth_numbers?: string;
   procedure_name: string;
   category?: string;
+  cdt_codes?: string | null;
   diagnosis?: string;
+  icd_codes?: string | null;
   prescription?: string;
+  doctor_id?: string | null;
   doctor_name?: string;
+  doctor_license?: string | null;
   cost: number;
   discount: number;
   total_amount: number;
@@ -437,9 +527,53 @@ export interface DentalTreatment {
   payment_method?: string;
   payment_account_id?: string | null;
   status: 'planned' | 'in_progress' | 'completed';
+  consent_signed?: boolean;
+  consent_signed_at?: string | null;
+  consent_notes?: string | null;
   notes?: string;
   items_detail?: TreatmentLineItem[];
   performed_at?: string;
+  created_by?: string | null;
+  created_at: string;
+}
+
+export interface DentalLabOrder {
+  id: string;
+  store_id: string;
+  patient_id: string;
+  patient_name: string;
+  treatment_id?: string | null;
+  doctor_id?: string | null;
+  doctor_name?: string | null;
+  order_no: string;
+  lab_name: string;
+  prosthetic_type: string;
+  tooth_numbers?: string | null;
+  shade?: string | null;
+  instructions?: string | null;
+  sent_date?: string | null;
+  due_date?: string | null;
+  received_date?: string | null;
+  status: 'pending' | 'sent' | 'in_lab' | 'received' | 'fitted' | 'cancelled';
+  cost: number;
+  created_by?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface DentalConsent {
+  id: string;
+  store_id: string;
+  patient_id: string;
+  patient_name: string;
+  treatment_id?: string | null;
+  doctor_name?: string | null;
+  procedure_summary: string;
+  risks_disclosed?: string | null;
+  patient_signature_name?: string | null;
+  witness_name?: string | null;
+  signed_at?: string | null;
+  status: string;
   created_by?: string | null;
   created_at: string;
 }

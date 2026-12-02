@@ -331,7 +331,7 @@ class WebAuthController extends Controller
                 'store_name' => $request->storeName,
                 'phone' => ValidationHelper::normalizePhone($request->storePhone ?? ''),
                 'location' => $request->storeLocation ?? '',
-                'currency' => $request->currency ?? 'KSh',
+                'currency' => '$',
                 'business_type' => $businessType,
                 'has_pharmacy_module' => $hasPharmacyModule,
             ]);

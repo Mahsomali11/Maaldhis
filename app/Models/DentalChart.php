@@ -14,6 +14,7 @@ class DentalChart extends Model
 
     protected $casts = [
         'tooth_number' => 'integer',
+        'surfaces' => 'array',
     ];
 
     public function patient()

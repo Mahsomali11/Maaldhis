@@ -11,6 +11,7 @@ use App\Models\DentalChart;
 use App\Models\Payment;
 use App\Models\PaymentAccount;
 use App\Models\Store;
+use App\Support\StoreAccessHelper;
 
 class PatientController extends Controller
 {
@@ -20,6 +21,9 @@ class PatientController extends Controller
     public function showPage(Request $request, string $id)
     {
         $patient = $this->loadPatientWithRelations($id);
+        if ($patient && $request->user() && !StoreAccessHelper::canUserAccessStore($request->user(), (string) $patient->store_id)) {
+            abort(403, 'Unauthorized access to patient record.');
+        }
         $storeId = $patient?->store_id ?? session('current_store_id');
         $paymentAccounts = $storeId
             ? PaymentAccount::where('store_id', $storeId)
@@ -46,6 +50,10 @@ class PatientController extends Controller
             return response()->json(['error' => 'Patient not found'], 404);
         }
 
+        if ($request->user() && !StoreAccessHelper::canUserAccessStore($request->user(), (string) $patient->store_id)) {
+            return response()->json(['error' => 'Forbidden: Unauthorized store access.'], 403);
+        }
+
         return response()->json($patient);
     }
 
@@ -55,6 +63,9 @@ class PatientController extends Controller
     public function update(Request $request, string $id)
     {
         $patient = Patient::findOrFail($id);
+        if ($request->user() && !StoreAccessHelper::canUserAccessStore($request->user(), (string) $patient->store_id)) {
+            return response()->json(['error' => 'Forbidden: Unauthorized store access.'], 403);
+        }
 
         $validated = $request->validate([
             'full_name' => 'required|string|max:255',
@@ -69,6 +80,8 @@ class PatientController extends Controller
             'medical_history' => 'nullable|string',
             'dental_history' => 'nullable|string',
             'notes' => 'nullable|string',
+            'next_recall_date' => 'nullable|date',
+            'recall_notes' => 'nullable|string|max:255',
         ]);
 
         $patient->update($validated);

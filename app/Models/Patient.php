@@ -60,5 +60,15 @@ class Patient extends Model
     {
         return $this->hasMany(PharmacySale::class, 'patient_id')->orderBy('created_at', 'desc');
     }
+
+    public function dentalLabOrders()
+    {
+        return $this->hasMany(DentalLabOrder::class, 'patient_id')->orderBy('created_at', 'desc');
+    }
+
+    public function dentalConsents()
+    {
+        return $this->hasMany(DentalConsent::class, 'patient_id')->orderBy('created_at', 'desc');
+    }
 }
 

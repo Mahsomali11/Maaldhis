@@ -275,7 +275,7 @@ export default function CashFlowPage() {
             <div className="flex-1 w-full bg-muted/30 rounded-2xl p-6 border border-border/50">
               <p className="text-sm font-bold text-muted-foreground  capitalize tracking-wider mb-3">Opening Cash Drawer</p>
               <div className="relative flex items-center">
-                <span className="absolute left-4 text-muted-foreground font-black text-2xl">{currentStore?.currency || 'KSh'}</span>
+                <span className="absolute left-4 text-muted-foreground font-black text-2xl">{currentStore?.currency || '$'}</span>
                 <input 
                   type="number" 
                   value={openingCash || ''} 
@@ -443,7 +443,7 @@ export default function CashFlowPage() {
               <div>
                 <label className="block text-xs font-bold text-muted-foreground  capitalize tracking-wider mb-2">Amount <span className="text-destructive">*</span></label>
                 <div className="relative">
-                  <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-black">{currentStore?.currency || 'KSh'}</span>
+                  <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-black">{currentStore?.currency || '$'}</span>
                   <input 
                     type="number" 
                     value={moveAmount} 

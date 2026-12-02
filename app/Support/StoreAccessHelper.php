@@ -268,6 +268,7 @@ class StoreAccessHelper
                 '/dental-billing',
                 '/dental-catalog',
                 '/dental-doctors',
+                '/dental/reports',
             ];
             foreach ($blockedForPharmacy as $blocked) {
                 if ($path === $blocked || str_starts_with($path, $blocked . '/')) {
@@ -326,6 +327,7 @@ class StoreAccessHelper
                 '/dental-billing',
                 '/dental-catalog',
                 '/dental-doctors',
+                '/dental/reports',
             ];
             foreach ($blockedForHrm as $blocked) {
                 if ($path === $blocked || str_starts_with($path, $blocked . '/')) {
@@ -486,6 +488,88 @@ class StoreAccessHelper
         PerformanceCache::forgetStoreLicenseContext((string) $store->id);
 
         return $license;
+    }
+
+    /**
+     * Check whether the authenticated user is authorized to access/mutate a given store_id.
+     */
+    public static function canUserAccessStore(?User $user, ?string $storeId): bool
+    {
+        if (!$user || !$storeId) {
+            return false;
+        }
+
+        $ctx = PerformanceCache::getUserAccessContext((string) $user->id, $user->email ?? null);
+        if (!empty($ctx['is_admin'])) {
+            return true;
+        }
+
+        $allowed = array_values(array_unique(array_filter(array_merge(
+            $ctx['owned_store_ids'] ?? [],
+            array_keys($ctx['staff_roles_by_store'] ?? []),
+            !empty($ctx['assigned_store_id']) ? [$ctx['assigned_store_id']] : []
+        ))));
+
+        return in_array((string) $storeId, array_map('strval', $allowed), true);
+    }
+
+    /**
+     * Check whether the authenticated user has store management authority (owner/admin/manager) for a store.
+     */
+    public static function canManageStoreStaff(?User $user, ?string $storeId): bool
+    {
+        if (!$user || !$storeId) {
+            return false;
+        }
+
+        $ctx = PerformanceCache::getUserAccessContext((string) $user->id, $user->email ?? null);
+        if (!empty($ctx['is_admin'])) {
+            return true;
+        }
+
+        if (!self::canUserAccessStore($user, $storeId)) {
+            return false;
+        }
+
+        $ownedIds = array_map('strval', $ctx['owned_store_ids'] ?? []);
+        if (in_array((string) $storeId, $ownedIds, true) || Store::where('id', $storeId)->where('owner_user_id', $user->id)->exists()) {
+            return true;
+        }
+
+        $staffRole = strtolower((string) ($ctx['staff_roles_by_store'][$storeId] ?? ''));
+        if ($staffRole === '') {
+            $staff = \App\Models\StaffAccount::where('store_id', $storeId)
+                ->where('is_active', true)
+                ->where(function ($q) use ($user) {
+                    $q->where('user_id', $user->id)->orWhere('email', $user->email);
+                })
+                ->first();
+            $staffRole = strtolower((string) ($staff->role ?? ''));
+        }
+
+        return in_array($staffRole, ['admin', 'clinic_admin', 'pharmacy_manager'], true);
+    }
+
+    /**
+     * Return whitelisted assignable staff roles for a store's business_type.
+     */
+    public static function allowedRolesForStore(?Store $store): array
+    {
+        $bType = $store?->business_type ?? 'standard_retail';
+        $isDental = in_array($bType, ['dental_clinic', 'dental'], true);
+        $isPharmacy = $bType === 'pharmacy' || (!empty($store?->has_pharmacy_module) && !$isDental);
+
+        if ($isPharmacy) {
+            return ['pharmacy_manager', 'pharmacist', 'doctor', 'resident_doctor', 'dispensary_tech', 'hr_manager', 'hrm_officer', 'hrm_staff'];
+        }
+        if ($isDental) {
+            return ['clinic_admin', 'admin', 'dentist', 'dental_doctor', 'receptionist', 'front_desk', 'cashier', 'billing_clerk', 'hr_manager', 'hrm_officer', 'hrm_staff'];
+        }
+        if ($bType === 'hrm') {
+            return ['admin', 'hr_manager', 'hrm_officer', 'hrm_staff'];
+        }
+
+        return ['admin', 'accountant', 'inventory_manager', 'cashier', 'staff', 'hr_manager', 'hrm_officer', 'hrm_staff'];
     }
 }
 

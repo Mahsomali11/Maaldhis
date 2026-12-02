@@ -10,6 +10,8 @@ import { useFeatureAccess } from '@/hooks/useFeatureAccess';
 import { api as apiClient } from '@/api';
 import type { Patient, Appointment, DentalTreatment } from '@/types';
 import TrialExpiryBanner from '@/components/TrialExpiryBanner';
+import AnnouncementBanner from '@/components/AnnouncementBanner';
+import OwnerMultiStoreSummary from '@/components/OwnerMultiStoreSummary';
 import OnboardingCards from '@/components/OnboardingCards';
 import HrmExecutiveDashboard from '@/components/hrm/HrmExecutiveDashboard';
 import { toast } from 'sonner';
@@ -275,7 +277,9 @@ export default function DashboardPage() {
 
       <div className="p-6 md:px-8 max-w-7xl mx-auto w-full space-y-8">
 
+        <AnnouncementBanner />
         <TrialExpiryBanner />
+        <OwnerMultiStoreSummary />
         <OnboardingCards />
 
         {isDentalClinic ? (

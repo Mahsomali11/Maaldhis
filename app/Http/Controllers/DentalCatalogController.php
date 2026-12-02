@@ -7,6 +7,7 @@ use Illuminate\Support\Str;
 use App\Models\DentalService;
 use App\Models\DentalItem;
 use App\Models\Store;
+use App\Support\StoreAccessHelper;
 
 class DentalCatalogController extends Controller
 {
@@ -22,6 +23,9 @@ class DentalCatalogController extends Controller
         $storeId = $request->query('store_id') ?? $request->input('store_id');
         if (!$storeId) {
             return response()->json(['error' => 'store_id is required'], 400);
+        }
+        if (!StoreAccessHelper::canUserAccessStore($request->user(), (string) $storeId)) {
+            return response()->json(['error' => 'Forbidden: Unauthorized store access.'], 403);
         }
 
         $query = DentalService::where('store_id', $storeId)
@@ -44,11 +48,16 @@ class DentalCatalogController extends Controller
             'store_id' => 'required|exists:stores,id',
             'name' => 'required|string|max:255',
             'code' => 'nullable|string|max:100',
+            'cdt_code' => 'nullable|string|max:30',
             'price' => 'required|numeric|min:0',
             'category' => 'nullable|string|max:100',
             'description' => 'nullable|string',
             'is_active' => 'nullable|boolean',
         ]);
+
+        if (!StoreAccessHelper::canUserAccessStore($request->user(), (string) $validated['store_id'])) {
+            return response()->json(['error' => 'Forbidden: Unauthorized store access.'], 403);
+        }
 
         $validated['id'] = (string) Str::uuid();
         $validated['code'] = $validated['code'] ?? ('SRV-' . strtoupper(Str::random(4)));
@@ -65,10 +74,14 @@ class DentalCatalogController extends Controller
     public function updateService(Request $request, string $id)
     {
         $service = DentalService::findOrFail($id);
+        if (!StoreAccessHelper::canUserAccessStore($request->user(), (string) $service->store_id)) {
+            return response()->json(['error' => 'Forbidden: Unauthorized store access.'], 403);
+        }
 
         $validated = $request->validate([
             'name' => 'sometimes|required|string|max:255',
             'code' => 'nullable|string|max:100',
+            'cdt_code' => 'nullable|string|max:30',
             'price' => 'sometimes|required|numeric|min:0',
             'category' => 'nullable|string|max:100',
             'description' => 'nullable|string',
@@ -86,6 +99,9 @@ class DentalCatalogController extends Controller
     public function destroyService(Request $request, string $id)
     {
         $service = DentalService::findOrFail($id);
+        if (!StoreAccessHelper::canUserAccessStore($request->user(), (string) $service->store_id)) {
+            return response()->json(['error' => 'Forbidden: Unauthorized store access.'], 403);
+        }
         $service->update(['is_active' => false]);
 
         return response()->json([
@@ -106,6 +122,9 @@ class DentalCatalogController extends Controller
         $storeId = $request->query('store_id') ?? $request->input('store_id');
         if (!$storeId) {
             return response()->json(['error' => 'store_id is required'], 400);
+        }
+        if (!StoreAccessHelper::canUserAccessStore($request->user(), (string) $storeId)) {
+            return response()->json(['error' => 'Forbidden: Unauthorized store access.'], 403);
         }
 
         $query = DentalItem::where('store_id', $storeId)
@@ -137,6 +156,10 @@ class DentalCatalogController extends Controller
             'is_active' => 'nullable|boolean',
         ]);
 
+        if (!StoreAccessHelper::canUserAccessStore($request->user(), (string) $validated['store_id'])) {
+            return response()->json(['error' => 'Forbidden: Unauthorized store access.'], 403);
+        }
+
         $validated['id'] = (string) Str::uuid();
         $validated['code'] = $validated['code'] ?? ('DEN-' . strtoupper(Str::random(4)));
         $validated['cost_price'] = $validated['cost_price'] ?? 0;
@@ -155,6 +178,9 @@ class DentalCatalogController extends Controller
     public function updateItem(Request $request, string $id)
     {
         $item = DentalItem::findOrFail($id);
+        if (!StoreAccessHelper::canUserAccessStore($request->user(), (string) $item->store_id)) {
+            return response()->json(['error' => 'Forbidden: Unauthorized store access.'], 403);
+        }
 
         $validated = $request->validate([
             'name' => 'sometimes|required|string|max:255',
@@ -179,6 +205,9 @@ class DentalCatalogController extends Controller
     public function destroyItem(Request $request, string $id)
     {
         $item = DentalItem::findOrFail($id);
+        if (!StoreAccessHelper::canUserAccessStore($request->user(), (string) $item->store_id)) {
+            return response()->json(['error' => 'Forbidden: Unauthorized store access.'], 403);
+        }
         $item->update(['is_active' => false]);
 
         return response()->json([

@@ -4,10 +4,13 @@ namespace App\Http\Controllers;
 
 use App\Models\Item;
 use App\Models\Store;
+use App\Services\AccountingService;
+use App\Support\PerformanceCache;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 class StockReportController extends Controller
 {
@@ -49,8 +52,11 @@ class StockReportController extends Controller
             // 1. Sales after cutoff (deducted stock -> add back to reconstruct as-of qty)
             if (Schema::hasTable('sales') && Schema::hasTable('sale_items')) {
                 $hasDeductedBase = Schema::hasColumn('sale_items', 'deducted_base_quantity');
+                $hasConvFactor = Schema::hasColumn('sale_items', 'conversion_factor');
                 $qtyExpr = $hasDeductedBase
-                    ? 'COALESCE(si.deducted_base_quantity, si.quantity)'
+                    ? ($hasConvFactor
+                        ? 'COALESCE(si.deducted_base_quantity, si.quantity * COALESCE(si.conversion_factor, 1))'
+                        : 'COALESCE(si.deducted_base_quantity, si.quantity)')
                     : 'si.quantity';
 
                 $salesAfter = DB::table('sale_items as si')
@@ -85,13 +91,22 @@ class StockReportController extends Controller
             // 2. Returns after cutoff whose original sale happened on or before cutoff
             //    (restored stock -> subtract to reconstruct as-of qty)
             if (Schema::hasTable('returns') && Schema::hasTable('return_items') && Schema::hasTable('sales')) {
+                $hasRestoredBase = Schema::hasColumn('return_items', 'restored_base_quantity');
+                $hasSaleConv = Schema::hasColumn('sale_items', 'conversion_factor');
+                $retQtyExpr = $hasRestoredBase
+                    ? ($hasSaleConv
+                        ? 'COALESCE(ri.restored_base_quantity, ri.quantity * COALESCE(si.conversion_factor, 1))'
+                        : 'COALESCE(ri.restored_base_quantity, ri.quantity)')
+                    : 'ri.quantity';
+
                 $returnsAfter = DB::table('return_items as ri')
                     ->join('returns as r', 'r.id', '=', 'ri.return_id')
                     ->join('sales as s', 's.id', '=', 'r.sale_id')
+                    ->leftJoin('sale_items as si', 'si.id', '=', 'ri.sale_item_id')
                     ->where('r.store_id', $storeId)
                     ->where('r.created_at', '>', $cutoff)
                     ->where('s.sold_at', '<=', $cutoff)
-                    ->select('ri.item_id', DB::raw('SUM(ri.quantity) as total_qty'))
+                    ->select('ri.item_id', DB::raw("SUM({$retQtyExpr}) as total_qty"))
                     ->groupBy('ri.item_id')
                     ->get();
 
@@ -143,13 +158,14 @@ class StockReportController extends Controller
             }
 
             // 4. Stock transfers after cutoff
-            if (Schema::hasTable('stock_transfers')) {
-                $outTransfers = DB::table('stock_transfers')
-                    ->where('source_store_id', $storeId)
-                    ->where('created_at', '>', $cutoff)
-                    ->whereNotIn('status', ['cancelled', 'rejected'])
-                    ->select('item_id', DB::raw('SUM(quantity) as total_qty'))
-                    ->groupBy('item_id')
+            if (Schema::hasTable('stock_transfers') && Schema::hasTable('stock_transfer_items')) {
+                $outTransfers = DB::table('stock_transfer_items as sti')
+                    ->join('stock_transfers as st', 'st.id', '=', 'sti.stock_transfer_id')
+                    ->where('st.source_store_id', $storeId)
+                    ->where('st.created_at', '>', $cutoff)
+                    ->whereNotIn('st.status', ['cancelled', 'rejected'])
+                    ->select('sti.item_id', DB::raw('SUM(sti.quantity) as total_qty'))
+                    ->groupBy('sti.item_id')
                     ->get();
 
                 foreach ($outTransfers as $row) {
@@ -158,12 +174,13 @@ class StockReportController extends Controller
                     $movementsReversedCount++;
                 }
 
-                $inTransfers = DB::table('stock_transfers')
-                    ->where('destination_store_id', $storeId)
-                    ->where('created_at', '>', $cutoff)
-                    ->whereNotIn('status', ['cancelled', 'rejected'])
-                    ->select('item_id', DB::raw('SUM(quantity) as total_qty'))
-                    ->groupBy('item_id')
+                $inTransfers = DB::table('stock_transfer_items as sti')
+                    ->join('stock_transfers as st', 'st.id', '=', 'sti.stock_transfer_id')
+                    ->where('st.destination_store_id', $storeId)
+                    ->where('st.created_at', '>', $cutoff)
+                    ->whereNotIn('st.status', ['cancelled', 'rejected'])
+                    ->select('sti.item_id', DB::raw('SUM(sti.quantity) as total_qty'))
+                    ->groupBy('sti.item_id')
                     ->get();
 
                 foreach ($inTransfers as $row) {
@@ -235,6 +252,226 @@ class StockReportController extends Controller
             'products_count' => count($reportItems),
             'items' => $reportItems,
         ]);
+    }
+
+    private function canAccessStore(Request $request, string $storeId): bool
+    {
+        $user = $request->user();
+        if (!$user) {
+            return true;
+        }
+        $access = PerformanceCache::getUserAccessContext((string) $user->id, $user->email ?? null);
+        return !empty($access['is_admin'])
+            || in_array($storeId, $access['owned_store_ids'] ?? [], true)
+            || !empty($access['staff_roles_by_store'][$storeId])
+            || ((string) ($access['assigned_store_id'] ?? '') === $storeId);
+    }
+
+    /**
+     * Inventory Valuation & Slow-Moving / Dead-Stock summary (30 / 60 / 90 days) for active store.
+     */
+    public function valuationAndDeadStock(Request $request)
+    {
+        $storeId = (string) ($request->query('store_id')
+            ?? $request->input('store_id')
+            ?? \App\Support\StoreAccessHelper::resolveActiveStore($request)?->id
+            ?? '');
+
+        if ($storeId === '' || !Store::where('id', $storeId)->exists()) {
+            return response()->json(['error' => 'Valid store_id is required'], 422);
+        }
+        if (!$this->canAccessStore($request, $storeId)) {
+            return response()->json(['error' => 'Unauthorized access to this store.'], 403);
+        }
+
+        $items = Item::where('store_id', $storeId)
+            ->where('type', 'product')
+            ->where('is_active', true)
+            ->orderBy('name')
+            ->get();
+
+        $lastSaleByItem = DB::table('sale_items as si')
+            ->join('sales as s', 's.id', '=', 'si.sale_id')
+            ->where('s.store_id', $storeId)
+            ->whereNotIn('s.status', ['voided', 'cancelled'])
+            ->select('si.item_id', DB::raw('MAX(COALESCE(s.sold_at, s.created_at)) as last_sold_at'))
+            ->groupBy('si.item_id')
+            ->pluck('last_sold_at', 'si.item_id');
+
+        $now = now();
+        $totalCostValue = 0.0;
+        $totalRetailValue = 0.0;
+        $totalWholesaleValue = 0.0;
+        $rows = [];
+
+        foreach ($items as $it) {
+            $qty = max(0.0, (float) $it->quantity);
+            $costPrice = max(0.0, (float) ($it->cost_price ?? 0));
+            $retailPrice = max(0.0, (float) ($it->retail_price ?? $it->sell_price ?? 0));
+            $factor = max(1.0, (float) ($it->conversion_factor ?? 1));
+            $wholesaleUnitPrice = ($it->wholesale_unit && (float) ($it->wholesale_price ?? 0) > 0)
+                ? ((float) $it->wholesale_price / $factor)
+                : $retailPrice;
+
+            $lineCost = round($qty * $costPrice, 2);
+            $lineRetail = round($qty * $retailPrice, 2);
+            $lineWholesale = round($qty * $wholesaleUnitPrice, 2);
+
+            $totalCostValue += $lineCost;
+            $totalRetailValue += $lineRetail;
+            $totalWholesaleValue += $lineWholesale;
+
+            $rawLastSold = $lastSaleByItem[$it->id] ?? null;
+            $refDate = $rawLastSold ? Carbon::parse($rawLastSold) : ($it->created_at ? Carbon::parse($it->created_at) : $now);
+            $daysSinceActivity = max(0, (int) $refDate->diffInDays($now));
+
+            $rows[] = [
+                'id' => $it->id,
+                'name' => $it->name,
+                'item_code' => $it->item_code,
+                'base_unit' => $it->base_unit ?: 'Piece',
+                'wholesale_unit' => $it->wholesale_unit,
+                'quantity' => $qty,
+                'cost_price' => $costPrice,
+                'retail_price' => $retailPrice,
+                'wholesale_price' => $it->wholesale_price,
+                'cost_value' => $lineCost,
+                'retail_value' => $lineRetail,
+                'wholesale_value' => $lineWholesale,
+                'projected_profit' => round($lineRetail - $lineCost, 2),
+                'last_sold_at' => $rawLastSold,
+                'days_without_sale' => $daysSinceActivity,
+                'never_sold' => !$rawLastSold,
+            ];
+        }
+
+        $totalCostValue = round($totalCostValue, 2);
+        $totalRetailValue = round($totalRetailValue, 2);
+        $totalWholesaleValue = round($totalWholesaleValue, 2);
+
+        return response()->json([
+            'success' => true,
+            'store_id' => $storeId,
+            'summary' => [
+                'total_cost_value' => $totalCostValue,
+                'total_retail_value' => $totalRetailValue,
+                'total_wholesale_value' => $totalWholesaleValue,
+                'projected_profit' => round($totalRetailValue - $totalCostValue, 2),
+                'dead_30_count' => count(array_filter($rows, fn ($r) => $r['quantity'] > 0 && $r['days_without_sale'] >= 30)),
+                'dead_60_count' => count(array_filter($rows, fn ($r) => $r['quantity'] > 0 && $r['days_without_sale'] >= 60)),
+                'dead_90_count' => count(array_filter($rows, fn ($r) => $r['quantity'] > 0 && $r['days_without_sale'] >= 90)),
+            ],
+            'items' => $rows,
+        ]);
+    }
+
+    /**
+     * List physical stock reconciliations for the active store.
+     */
+    public function listReconciliations(Request $request)
+    {
+        $storeId = (string) ($request->query('store_id')
+            ?? \App\Support\StoreAccessHelper::resolveActiveStore($request)?->id
+            ?? '');
+
+        if ($storeId === '') {
+            return response()->json(['error' => 'store_id is required.'], 422);
+        }
+        if (!$this->canAccessStore($request, $storeId)) {
+            return response()->json(['error' => 'Unauthorized access to this store.'], 403);
+        }
+
+        $records = DB::table('item_stock_reconciliations')
+            ->where('store_id', $storeId)
+            ->orderByDesc('created_at')
+            ->limit(200)
+            ->get();
+
+        return response()->json(['success' => true, 'reconciliations' => $records]);
+    }
+
+    /**
+     * Record a physical stock count reconciliation for a Retail/Wholesale item
+     * and post a balanced inventory adjustment journal entry.
+     */
+    public function storeReconciliation(Request $request)
+    {
+        $validated = $request->validate([
+            'store_id' => 'required|string',
+            'item_id' => 'required|string',
+            'counted_quantity' => 'required|numeric|min:0',
+            'reason' => 'required|string|max:120',
+            'notes' => 'nullable|string|max:500',
+        ]);
+
+        $storeId = (string) $validated['store_id'];
+        if (!$this->canAccessStore($request, $storeId)) {
+            return response()->json(['error' => 'Unauthorized access to this store.'], 403);
+        }
+
+        $user = $request->user();
+        $actorId = $user?->id ? (string) $user->id : null;
+        $actorName = $user ? ($user->full_name ?? $user->name ?? 'Staff') : 'Staff';
+
+        try {
+            $record = DB::transaction(function () use ($validated, $storeId, $actorId, $actorName) {
+                $item = Item::where('store_id', $storeId)
+                    ->where('id', $validated['item_id'])
+                    ->lockForUpdate()
+                    ->first();
+
+                if (!$item) {
+                    throw new \InvalidArgumentException('Item not found in this store.');
+                }
+
+                $systemQty = round((float) $item->quantity, 3);
+                $countedQty = round((float) $validated['counted_quantity'], 3);
+                $variance = round($countedQty - $systemQty, 3);
+                $unitCost = round(max(0.0, (float) ($item->cost_price ?? 0)), 2);
+                $valueDelta = round($variance * $unitCost, 2);
+
+                $item->quantity = $countedQty;
+                $item->save();
+
+                $reconId = (string) Str::uuid();
+                $now = now();
+                $row = [
+                    'id' => $reconId,
+                    'store_id' => $storeId,
+                    'item_id' => $item->id,
+                    'item_name' => $item->name,
+                    'system_quantity' => $systemQty,
+                    'counted_quantity' => $countedQty,
+                    'variance' => $variance,
+                    'unit_cost' => $unitCost,
+                    'value_delta' => $valueDelta,
+                    'reason' => trim((string) $validated['reason']),
+                    'notes' => $validated['notes'] ?? null,
+                    'adjusted_by' => $actorName,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
+                DB::table('item_stock_reconciliations')->insert($row);
+
+                if (abs($valueDelta) >= 0.005) {
+                    app(AccountingService::class)->postInventoryAdjustmentJournal(
+                        $storeId,
+                        $reconId,
+                        $valueDelta,
+                        "Stock Reconciliation ({$item->name}): {$row['reason']}",
+                        $actorId
+                    );
+                }
+
+                return $row;
+            });
+
+            return response()->json(['success' => true, 'reconciliation' => $record], 201);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        } catch (\Throwable $e) {
+            return response()->json(['error' => 'Failed to save reconciliation: ' . $e->getMessage()], 500);
+        }
     }
 }
 

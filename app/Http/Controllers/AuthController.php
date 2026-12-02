@@ -7,6 +7,8 @@ use App\Models\User;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
 use App\Support\PerformanceCache;
+use App\Support\StoreAccessHelper;
+use App\Support\StoreAuditHelper;
 use App\Support\ValidationHelper;
 use App\Services\RegistrationOtpService;
 use Illuminate\Support\Facades\DB;
@@ -195,7 +197,7 @@ class AuthController extends Controller
                 'store_name' => $request->storeName,
                 'phone' => ValidationHelper::normalizePhone($request->storePhone ?? ''),
                 'location' => $request->storeLocation ?? '',
-                'currency' => $request->currency ?? 'KSh',
+                'currency' => '$',
                 'business_type' => $businessType,
                 'has_pharmacy_module' => $hasPharmacyModule,
             ]);
@@ -235,11 +237,26 @@ class AuthController extends Controller
             'email' => ValidationHelper::emailRules(true, 'unique:users,email'),
             'password' => 'required|min:6',
             'full_name' => 'required',
-            'store_id' => 'required',
-            'role' => 'required',
+            'store_id' => 'required|uuid|exists:stores,id',
+            'role' => 'required|string|max:64',
         ]);
 
-        return \Illuminate\Support\Facades\DB::transaction(function () use ($request, $email) {
+        $authUser = $request->user();
+        $storeId = (string) $request->store_id;
+        if (!StoreAccessHelper::canManageStoreStaff($authUser, $storeId)) {
+            return response()->json(['error' => 'Forbidden: You do not have permission to create staff for this store.'], 403);
+        }
+
+        $store = \App\Models\Store::find($storeId);
+        $requestedRole = strtolower(trim((string) $request->role));
+        $ctx = PerformanceCache::getUserAccessContext((string) $authUser->id, $authUser->email ?? null);
+        $isSuperAdmin = !empty($ctx['is_admin']);
+        $allowedRoles = StoreAccessHelper::allowedRolesForStore($store);
+        if ($requestedRole === 'super_admin' || (!$isSuperAdmin && !in_array($requestedRole, $allowedRoles, true))) {
+            return response()->json(['error' => 'Invalid or unauthorized role for this store type.'], 422);
+        }
+
+        return \Illuminate\Support\Facades\DB::transaction(function () use ($request, $email, $authUser, $store, $requestedRole) {
             // Create the user
             $user = User::create([
                 'id' => (string) \Illuminate\Support\Str::uuid(),
@@ -258,14 +275,23 @@ class AuthController extends Controller
                 'full_name' => $request->full_name,
                 'email' => $email,
                 'phone' => $request->phone ?? '',
-                'role' => $request->role,
+                'role' => $requestedRole,
                 'is_active' => true,
             ]);
 
             PerformanceCache::forgetUserAccessContext((string) $user->id);
 
+            StoreAuditHelper::record(
+                (string) $request->store_id,
+                $authUser,
+                'staff_created',
+                'staff_account',
+                (string) $staff->id,
+                ['full_name' => $staff->full_name, 'email' => $staff->email, 'role' => $staff->role],
+                $request->ip()
+            );
+
             // If the store is a dental clinic or pharmacy and staff role is a clinical prescriber/doctor, automatically create Doctor profile
-            $store = \App\Models\Store::find($request->store_id);
             $isDental = $store && in_array($store->business_type, ['dental_clinic', 'dental'], true);
             $isPharmacy = $store && ($store->business_type === 'pharmacy' || (!empty($store->has_pharmacy_module) && !$isDental));
 
@@ -314,6 +340,9 @@ class AuthController extends Controller
         if (!$staff) return response()->json(['message' => 'Staff not found'], 404);
 
         $authUser = $request->user() ?? auth()->user();
+        if (!$authUser || !StoreAccessHelper::canManageStoreStaff($authUser, (string) $staff->store_id)) {
+            return response()->json(['error' => 'Forbidden: You do not have permission to reset passwords for this store.'], 403);
+        }
         if ($authUser) {
             $isSelf = ($staff->user_id && (string) $staff->user_id === (string) $authUser->id)
                 || ($staff->email && strtolower(trim($staff->email)) === strtolower(trim((string) $authUser->email)));
@@ -330,6 +359,15 @@ class AuthController extends Controller
         if ($user) {
             $user->password = Hash::make($request->password);
             $user->save();
+            StoreAuditHelper::record(
+                (string) $staff->store_id,
+                $authUser,
+                'staff_password_reset',
+                'staff_account',
+                (string) $staff->id,
+                ['full_name' => $staff->full_name, 'email' => $staff->email],
+                $request->ip()
+            );
             return response()->json(['message' => 'Password updated'], 200);
         }
 
@@ -402,9 +440,29 @@ class AuthController extends Controller
             PerformanceCache::forgetUserAccessContext((string) $staff->user_id);
         }
 
+        $freshStaff = $staff->fresh();
+        StoreAuditHelper::record(
+            $oldStoreId,
+            $authUser,
+            'staff_transferred_out',
+            'staff_account',
+            (string) $staff->id,
+            ['full_name' => $freshStaff->full_name, 'to_store_id' => $targetStoreId, 'role' => $freshStaff->role],
+            $request->ip()
+        );
+        StoreAuditHelper::record(
+            $targetStoreId,
+            $authUser,
+            'staff_transferred_in',
+            'staff_account',
+            (string) $staff->id,
+            ['full_name' => $freshStaff->full_name, 'from_store_id' => $oldStoreId, 'role' => $freshStaff->role],
+            $request->ip()
+        );
+
         return response()->json([
             'success' => true,
-            'staff' => $staff->fresh(),
+            'staff' => $freshStaff,
             'old_store_id' => $oldStoreId,
             'new_store_id' => $targetStoreId,
         ]);

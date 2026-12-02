@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use App\Support\PerformanceCache;
 use App\Support\StoreAccessHelper;
+use App\Support\StoreAuditHelper;
 use App\Support\ValidationHelper;
 
 class DynamicApiController extends Controller
@@ -202,6 +203,10 @@ class DynamicApiController extends Controller
         if (in_array($table, ['doctors', 'dental_doctors'], true)) return '\\App\\Models\\Doctor';
         if (in_array($table, ['dental_services', 'services'], true)) return '\\App\\Models\\DentalService';
         if (in_array($table, ['dental_items', 'dental_catalog_items'], true)) return '\\App\\Models\\DentalItem';
+        if ($table === 'dental_lab_orders') return '\\App\\Models\\DentalLabOrder';
+        if ($table === 'dental_consents') return '\\App\\Models\\DentalConsent';
+        if ($table === 'dental_tooth_histories') return '\\App\\Models\\DentalToothHistory';
+        if ($table === 'dental_treatment_plans') return '\\App\\Models\\DentalTreatmentPlan';
         if (in_array($table, ['pharmacy_medicines', 'pharmacy_drugs', 'medicines', 'drugs'], true)) return '\\App\\Models\\PharmacyMedicine';
         if (in_array($table, ['pharmacy_units'], true)) return '\\App\\Models\\PharmacyUnit';
         if (in_array($table, ['pharmacy_batches', 'batches'], true)) return '\\App\\Models\\PharmacyBatch';
@@ -233,14 +238,19 @@ class DynamicApiController extends Controller
         $class = $this->getModelClass($table);
         $query = $class::query();
 
-        // Scope stores query for tenant users so they only ever see their own / assigned stores
-        if ($table === 'stores' && empty($access['is_admin'])) {
+        // Scope stores and all store-scoped tables for tenant users so they only ever see their own / assigned stores
+        if (empty($access['is_admin'])) {
             $allowedStoreIds = array_values(array_unique(array_filter(array_merge(
                 $access['owned_store_ids'] ?? [],
                 array_keys($access['staff_roles_by_store'] ?? []),
                 !empty($access['assigned_store_id']) ? [$access['assigned_store_id']] : []
             ))));
-            $query->whereIn('id', !empty($allowedStoreIds) ? $allowedStoreIds : ['00000000-0000-0000-0000-000000000000']);
+            $safeStoreIds = !empty($allowedStoreIds) ? $allowedStoreIds : ['00000000-0000-0000-0000-000000000000'];
+            if ($table === 'stores') {
+                $query->whereIn('id', $safeStoreIds);
+            } elseif (\Illuminate\Support\Facades\Schema::hasColumn((new $class)->getTable(), 'store_id')) {
+                $query->whereIn('store_id', $safeStoreIds);
+            }
         }
 
         $selectParam = $request->query('select', '*');
@@ -825,6 +835,16 @@ class DynamicApiController extends Controller
                 $accounting->postPaymentJournal($record, $actorId);
             } elseif ($table === 'expenses' && $record instanceof \App\Models\Expense) {
                 $accounting->postExpenseJournal($record, $actorId);
+            } elseif ($table === 'payment_accounts' && $record instanceof \App\Models\PaymentAccount) {
+                StoreAuditHelper::record(
+                    (string) $record->store_id,
+                    $user,
+                    'payment_account_created',
+                    'payment_account',
+                    (string) $record->id,
+                    ['account_name' => $record->account_name, 'account_type' => $record->account_type],
+                    $request->ip()
+                );
             } elseif ($table === 'stores' && $record instanceof \App\Models\Store) {
                 $owner = $record->owner_user_id ? \App\Models\User::find($record->owner_user_id) : null;
                 if ($owner) {
@@ -941,16 +961,61 @@ class DynamicApiController extends Controller
 
         if ($id) {
             $record = $class::findOrFail($id);
-            if ($table === 'staff_accounts' && $this->isSelfStaffAccount($record, $user)) {
-                return response()->json([
-                    'error' => 'Forbidden: You cannot modify your own staff account or role.',
-                    'message' => 'Forbidden: You cannot modify your own staff account or role.',
-                ], 403);
+            $authUserForRecord = $request->user() ?? auth()->user();
+            if ($authUserForRecord && !empty($record->store_id) && !StoreAccessHelper::canUserAccessStore($authUserForRecord, (string) $record->store_id)) {
+                return response()->json(['error' => 'Forbidden: Unauthorized store access.'], 403);
+            }
+            if ($table === 'staff_accounts') {
+                if ($this->isSelfStaffAccount($record, $user)) {
+                    return response()->json([
+                        'error' => 'Forbidden: You cannot modify your own staff account or role.',
+                        'message' => 'Forbidden: You cannot modify your own staff account or role.',
+                    ], 403);
+                }
+                if ($authUserForRecord && !StoreAccessHelper::canManageStoreStaff($authUserForRecord, (string) $record->store_id)) {
+                    return response()->json(['error' => 'Forbidden: Store management permission required.'], 403);
+                }
+                if (empty($access['is_admin'])) {
+                    unset($body['store_id'], $body['user_id'], $body['is_admin'], $body['id']);
+                    if (isset($body['role'])) {
+                        $body['role'] = strtolower(trim((string) $body['role']));
+                        $staffStore = \App\Models\Store::find($record->store_id);
+                        $allowedRoles = StoreAccessHelper::allowedRolesForStore($staffStore);
+                        if ($body['role'] === 'super_admin' || !in_array($body['role'], $allowedRoles, true)) {
+                            return response()->json(['error' => 'Invalid or unauthorized role for this store type.'], 422);
+                        }
+                    }
+                }
+            } elseif (in_array($table, ['users', 'profiles'], true) && empty($access['is_admin'])) {
+                if (!$authUserForRecord || (string) $record->id !== (string) $authUserForRecord->id) {
+                    return response()->json(['error' => 'Forbidden: Cannot modify another user profile.'], 403);
+                }
+                unset($body['is_admin'], $body['id'], $body['email_verified_at']);
             }
             if ($table === 'licenses') {
                 $body = $this->normalizeLicensePayload($body, $record);
             }
+            $beforeSnapshot = $record->toArray();
             $record->update($body);
+
+            if (in_array($table, ['staff_accounts', 'stores', 'payment_accounts'], true) && $authUserForRecord) {
+                $auditStoreId = $table === 'stores' ? (string) $record->id : (string) ($record->store_id ?? '');
+                if ($auditStoreId !== '') {
+                    $changedKeys = array_keys($body);
+                    $diff = [];
+                    foreach ($changedKeys as $k) {
+                        if (array_key_exists($k, $beforeSnapshot) && $beforeSnapshot[$k] !== $record->{$k}) {
+                            $diff[$k] = ['from' => $beforeSnapshot[$k], 'to' => $record->{$k}];
+                        }
+                    }
+                    if (!empty($diff)) {
+                        $actionName = $table === 'staff_accounts'
+                            ? (isset($diff['role']) ? 'staff_role_updated' : 'staff_updated')
+                            : ($table === 'stores' ? 'store_settings_updated' : 'payment_account_updated');
+                        StoreAuditHelper::record($auditStoreId, $authUserForRecord, $actionName, $table, (string) $record->id, ['changes' => $diff], $request->ip());
+                    }
+                }
+            }
 
             if ($table === 'licenses' && isset($body['expiry_date'])) {
                 try {
@@ -1183,6 +1248,10 @@ class DynamicApiController extends Controller
         
         if ($id) {
             $record = $class::findOrFail($id);
+            $authUserForRecord = $request->user() ?? auth()->user();
+            if ($authUserForRecord && !empty($record->store_id) && !\App\Support\StoreAccessHelper::canUserAccessStore($authUserForRecord, (string) $record->store_id)) {
+                return response()->json(['error' => 'Forbidden: Unauthorized store access.'], 403);
+            }
             if ($table === 'staff_accounts') {
                 $authUser = $request->user() ?? auth()->user();
                 if ($this->isSelfStaffAccount($record, $authUser)) {

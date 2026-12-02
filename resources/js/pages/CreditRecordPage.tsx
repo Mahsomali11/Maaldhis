@@ -6,6 +6,7 @@ import { printReceipt, shareReceipt } from '@/lib/receipt-printer';
 import { toast } from 'sonner';
 import { api as apiClient } from '@/api';
 import { SearchableSelect } from '@/components/ui/searchable-select';
+import { buildCustomerStatementRows } from '@/lib/customer-statement';
 
 interface AggregatedDebt {
   customer_id: string;
@@ -14,12 +15,27 @@ interface AggregatedDebt {
   total_balance: number;
   total_original: number;
   debt_count: number;
+  max_age_days: number;
+  aging_bucket: '0-15' | '16-30' | '30+';
+}
+
+function getDebtAgeDays(createdAt?: string): number {
+  if (!createdAt) return 0;
+  const diff = Date.now() - new Date(createdAt).getTime();
+  return Math.max(0, Math.floor(diff / (1000 * 60 * 60 * 24)));
+}
+
+function getAgingBucket(days: number): '0-15' | '16-30' | '30+' {
+  if (days <= 15) return '0-15';
+  if (days <= 30) return '16-30';
+  return '30+';
 }
 
 export default function CreditRecordPage() {
-  const { customerDebts, customers, sales, saleItems, purchases, suppliers, payments, expenses, recordPayment, currentStore, formatCurrency, user, refreshData } = useApp();
+  const { customerDebts, customers, sales, saleItems, returns, purchases, suppliers, payments, expenses, recordPayment, currentStore, formatCurrency, user, refreshData } = useApp();
   const [tab, setTab] = useState<'customers' | 'your' | 'customer_history' | 'supplier_history'>('customers');
   const [search, setSearch] = useState('');
+  const [agingFilter, setAgingFilter] = useState<'all' | '0-15' | '16-30' | '30+'>('all');
   
   const [dateTab, setDateTab] = useState<'all' | 'today' | 'month' | 'custom'>('all');
   const [fromDate, setFromDate] = useState('');
@@ -49,11 +65,40 @@ export default function CreditRecordPage() {
   
   // Add Credit modal state
   const [showAdd, setShowAdd] = useState(false);
+  const [addCreditType, setAddCreditType] = useState<'customer' | 'supplier'>('customer');
   const [addCustomerId, setAddCustomerId] = useState('');
+  const [addSupplierId, setAddSupplierId] = useState('');
+  const [supplierEntryMode, setSupplierEntryMode] = useState<'select' | 'manual'>('select');
+  const [manualSupplierName, setManualSupplierName] = useState('');
+  const [manualSupplierPhone, setManualSupplierPhone] = useState('');
   const [addAmount, setAddAmount] = useState('');
   const [addNote, setAddNote] = useState('');
   const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
   const [isSubmittingCredit, setIsSubmittingCredit] = useState(false);
+
+  const storeCustomers = useMemo(
+    () => customers.filter(c => !c.store_id || c.store_id === currentStore?.id),
+    [customers, currentStore?.id]
+  );
+
+  const storeSuppliers = useMemo(
+    () => suppliers.filter(s => !s.store_id || s.store_id === currentStore?.id),
+    [suppliers, currentStore?.id]
+  );
+
+  const openAddModal = () => {
+    const defaultType: 'customer' | 'supplier' =
+      tab === 'your' || tab === 'supplier_history' ? 'supplier' : 'customer';
+    setAddCreditType(defaultType);
+    setAddCustomerId('');
+    setAddSupplierId('');
+    setSupplierEntryMode(storeSuppliers.length > 0 ? 'select' : 'manual');
+    setManualSupplierName('');
+    setManualSupplierPhone('');
+    setAddAmount('');
+    setAddNote('');
+    setShowAdd(true);
+  };
   
   const [selectedCustomer, setSelectedCustomer] = useState<string | null>(null);
 
@@ -145,17 +190,29 @@ export default function CreditRecordPage() {
     }
   };
 
-  // Aggregate debts by customer
-  const aggregatedDebts = useMemo(() => {
+  // Aggregate debts by customer + aging buckets
+  const { aggregatedDebts, agingSummary } = useMemo(() => {
     const map = new Map<string, AggregatedDebt>();
+    const summary = { b0_15: 0, b16_30: 0, b30Plus: 0 };
+
     for (const d of storeDebts) {
       if (d.balance_amount <= 0) continue;
+      const ageDays = getDebtAgeDays(d.created_at);
+      const bucket = getAgingBucket(ageDays);
+      if (bucket === '0-15') summary.b0_15 += Number(d.balance_amount);
+      else if (bucket === '16-30') summary.b16_30 += Number(d.balance_amount);
+      else summary.b30Plus += Number(d.balance_amount);
+
       const existing = map.get(d.customer_id);
       const customer = customers.find(c => c.id === d.customer_id);
       if (existing) {
         existing.total_balance += d.balance_amount;
         existing.total_original += d.original_amount;
         existing.debt_count += 1;
+        if (ageDays > existing.max_age_days) {
+          existing.max_age_days = ageDays;
+          existing.aging_bucket = bucket;
+        }
       } else {
         map.set(d.customer_id, {
           customer_id: d.customer_id,
@@ -164,13 +221,16 @@ export default function CreditRecordPage() {
           total_balance: d.balance_amount,
           total_original: d.original_amount,
           debt_count: 1,
+          max_age_days: ageDays,
+          aging_bucket: bucket,
         });
       }
     }
-    return Array.from(map.values());
+    return { aggregatedDebts: Array.from(map.values()), agingSummary: summary };
   }, [storeDebts, customers]);
 
   const filteredDebts = aggregatedDebts.filter(d => {
+    if (agingFilter !== 'all' && d.aging_bucket !== agingFilter) return false;
     const searchLower = search.toLowerCase();
     return d.customer_name.toLowerCase().includes(searchLower) ||
       d.customer_phone.includes(search);
@@ -323,9 +383,23 @@ export default function CreditRecordPage() {
     return customerAllDebts;
   }, [customerAllDebts, debtTab]);
 
-  const selectedCustomerInfo = selectedCustomer
-    ? aggregatedDebts.find(d => d.customer_id === selectedCustomer)
-    : null;
+  const selectedCustomerInfo = useMemo(() => {
+    if (!selectedCustomer) return null;
+    const active = aggregatedDebts.find(d => d.customer_id === selectedCustomer);
+    if (active) return active;
+    const cust = customers.find(c => c.id === selectedCustomer);
+    if (customerAllDebts.length === 0 && !cust) return null;
+    return {
+      customer_id: selectedCustomer,
+      customer_name: cust?.name || customerAllDebts[0]?.customer_name || 'Customer',
+      customer_phone: cust?.phone || '',
+      total_balance: customerAllDebts.reduce((s, d) => s + Number(d.balance_amount || 0), 0),
+      total_original: customerAllDebts.reduce((s, d) => s + Number(d.original_amount || 0), 0),
+      debt_count: customerAllDebts.length,
+      max_age_days: 0,
+      aging_bucket: '0-15' as const,
+    };
+  }, [selectedCustomer, aggregatedDebts, customers, customerAllDebts]);
 
   const handlePayment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -374,11 +448,59 @@ export default function CreditRecordPage() {
   const handleAddCredit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmittingCredit) return;
-    if (!addCustomerId || !addAmount || Number(addAmount) <= 0) {
+
+    if (!addAmount || Number(addAmount) <= 0) {
+      toast.error('Please enter a valid amount');
+      return;
+    }
+
+    if (addCreditType === 'supplier') {
+      if (supplierEntryMode === 'select' && !addSupplierId) {
+        toast.error('Select a supplier or switch to manual entry');
+        return;
+      }
+      if (supplierEntryMode === 'manual' && !manualSupplierName.trim()) {
+        toast.error('Enter a supplier name');
+        return;
+      }
+
+      setIsSubmittingCredit(true);
+      try {
+        const res = await apiClient.post('/rest/v1/supplier-credits', {
+          store_id: currentStore?.id || '',
+          supplier_id: supplierEntryMode === 'select' ? addSupplierId : undefined,
+          supplier_name: supplierEntryMode === 'manual' ? manualSupplierName.trim() : undefined,
+          supplier_phone: supplierEntryMode === 'manual' ? manualSupplierPhone.trim() : undefined,
+          amount: Number(addAmount),
+          note: addNote.trim() || undefined,
+        });
+
+        if (!res.data?.success) {
+          toast.error(res.data?.error || 'Failed to add supplier credit record');
+          return;
+        }
+
+        toast.success('Supplier credit record added');
+        setShowAdd(false);
+        setAddSupplierId('');
+        setManualSupplierName('');
+        setManualSupplierPhone('');
+        setAddAmount('');
+        setAddNote('');
+        await refreshData();
+      } catch (err: any) {
+        toast.error('Failed to add supplier credit record: ' + (err.response?.data?.error || err.message || String(err)));
+      } finally {
+        setIsSubmittingCredit(false);
+      }
+      return;
+    }
+
+    if (!addCustomerId) {
       toast.error('Select a customer and enter a valid amount');
       return;
     }
-    const customer = customers.find(c => c.id === addCustomerId);
+    const customer = storeCustomers.find(c => c.id === addCustomerId);
     setIsSubmittingCredit(true);
     try {
       const { error } = await apiClient.from('customer_debts').insert({
@@ -580,6 +702,116 @@ export default function CreditRecordPage() {
   // Detail View (Selected Customer)
   // --------------------------------------------------------------------------
   if (selectedCustomer && selectedCustomerInfo) {
+    const buildStatementRows = () => {
+      const entries: { date: string; ref: string; description: string; debit: number; credit: number }[] = [];
+      const custDebts = customerDebts.filter(d => d.store_id === currentStore?.id && d.customer_id === selectedCustomer);
+      const custPayments = payments.filter(
+        p => p.store_id === currentStore?.id && p.customer_id === selectedCustomer && p.payment_type === 'debt_collection'
+      );
+
+      let totalDebitsCents = 0;
+      let totalPaymentsCents = 0;
+      let totalRemainingCents = 0;
+      const saleIdSet = new Set<string>();
+
+      custDebts.forEach(d => {
+        if (d.sale_id) saleIdSet.add(d.sale_id);
+        const orig = Number(d.original_amount || 0);
+        const bal = Number(d.balance_amount || 0);
+        totalDebitsCents += Math.round(orig * 100);
+        totalRemainingCents += Math.round(bal * 100);
+        const linkedSale = d.sale_id ? sales.find(s => s.id === d.sale_id) : null;
+        entries.push({
+          date: d.created_at,
+          ref: linkedSale?.receipt_no || d.id.slice(0, 8),
+          description: d.notes || 'Credit Invoice',
+          debit: orig,
+          credit: 0,
+        });
+      });
+
+      custPayments.forEach(p => {
+        const amt = Number(p.amount || 0);
+        totalPaymentsCents += Math.round(amt * 100);
+        entries.push({
+          date: p.created_at,
+          ref: p.reference || p.id.slice(0, 8),
+          description: `Payment (${p.method || 'cash'})`,
+          debit: 0,
+          credit: amt,
+        });
+      });
+
+      const returnCreditCents = Math.max(0, totalDebitsCents - totalPaymentsCents - totalRemainingCents);
+      if (returnCreditCents > 0) {
+        const matchingReturn = (returns || []).find(
+          r => r.store_id === currentStore?.id && r.sale_id && saleIdSet.has(r.sale_id)
+        );
+        const linkedSale = matchingReturn?.sale_id ? sales.find(s => s.id === matchingReturn.sale_id) : null;
+        entries.push({
+          date: matchingReturn?.created_at || custDebts[custDebts.length - 1]?.created_at || new Date().toISOString(),
+          ref: matchingReturn ? `RET-${matchingReturn.id.slice(0, 8)}` : 'RET-ADJ',
+          description: `Return Credit Adjustment${linkedSale?.receipt_no ? ` (${linkedSale.receipt_no})` : ''}`,
+          debit: 0,
+          credit: returnCreditCents / 100,
+        });
+      }
+
+      return buildCustomerStatementRows(entries);
+    };
+
+    const handlePrintStatement = () => {
+      const rows = buildStatementRows();
+      const closingBalance = rows.length > 0 ? rows[rows.length - 1].balance : 0;
+      const rowsHtml = rows.map(r => `
+        <tr>
+          <td style="padding:7px;border-bottom:1px solid #e5e7eb;">${new Date(r.date).toLocaleDateString()}</td>
+          <td style="padding:7px;border-bottom:1px solid #e5e7eb;font-family:monospace;">${r.ref}</td>
+          <td style="padding:7px;border-bottom:1px solid #e5e7eb;">${r.description}</td>
+          <td style="padding:7px;border-bottom:1px solid #e5e7eb;text-align:right;">${r.debit > 0 ? formatCurrency(r.debit) : '—'}</td>
+          <td style="padding:7px;border-bottom:1px solid #e5e7eb;text-align:right;">${r.credit > 0 ? formatCurrency(r.credit) : '—'}</td>
+          <td style="padding:7px;border-bottom:1px solid #e5e7eb;text-align:right;font-weight:700;">${formatCurrency(r.balance)}</td>
+        </tr>`).join('');
+      const win = window.open('', '_blank', 'width=900,height=700');
+      if (!win) return toast.error('Allow popups to print Customer Statement');
+      win.document.open();
+      win.document.write(`<!doctype html><html><head><title>Statement - ${selectedCustomerInfo.customer_name}</title></head>
+        <body style="font-family:system-ui,sans-serif;padding:32px;max-width:840px;margin:0 auto;color:#111827;">
+          <div style="display:flex;justify-content:space-between;border-bottom:2px solid #111827;padding-bottom:12px;margin-bottom:16px;">
+            <div><h1 style="margin:0;font-size:20px;">${currentStore?.store_name || (currentStore as any)?.name || 'Store'}</h1><p style="margin:4px 0 0;font-size:12px;color:#4b5563;">Customer Statement of Account</p></div>
+            <div style="text-align:right;font-size:12px;"><strong>${selectedCustomerInfo.customer_name}</strong><br>${selectedCustomerInfo.customer_phone || ''}<br>Printed: ${new Date().toLocaleDateString()}</div>
+          </div>
+          <table style="width:100%;border-collapse:collapse;font-size:12px;">
+            <thead><tr style="background:#f3f4f6;text-align:left;"><th style="padding:8px;">Date</th><th style="padding:8px;">Ref #</th><th style="padding:8px;">Description</th><th style="padding:8px;text-align:right;">Debit (+)</th><th style="padding:8px;text-align:right;">Credit (-)</th><th style="padding:8px;text-align:right;">Balance</th></tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+          <div style="margin-top:16px;text-align:right;font-size:15px;">Current Outstanding Balance: <strong>${formatCurrency(closingBalance)}</strong></div>
+          <div style="margin-top:28px;padding-top:10px;border-top:1px solid #e5e7eb;text-align:center;font-size:11px;color:#6b7280;">Powered by Maaldhis</div>
+          <script>window.onload=function(){window.print();};</script>
+        </body></html>`);
+      win.document.close();
+    };
+
+    const handleExportStatementCsv = () => {
+      const rows = buildStatementRows();
+      const esc = (v: any) => {
+        const s = String(v ?? '');
+        const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+        return `"${safe.replace(/"/g, '""')}"`;
+      };
+      const csv = [
+        ['Date', 'Reference', 'Description', 'Debit', 'Credit', 'Running Balance'].map(esc).join(','),
+        ...rows.map(r => [new Date(r.date).toLocaleDateString(), r.ref, r.description, r.debit.toFixed(2), r.credit.toFixed(2), r.balance.toFixed(2)].map(esc).join(',')),
+      ].join('\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `statement-${selectedCustomerInfo.customer_name.replace(/[^a-z0-9]/gi, '_')}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    };
+
     return (
       <div className="min-h-screen bg-[#F8F9FA] dark:bg-background pb-12">
         <PageHeader 
@@ -594,6 +826,24 @@ export default function CreditRecordPage() {
             >
               <ChevronLeft size={16} /> Back
             </button>
+          }
+          rightAction={
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handlePrintStatement}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-card border border-border text-xs font-bold text-foreground hover:bg-muted shadow-sm"
+              >
+                <Printer size={14} /> Statement
+              </button>
+              <button
+                type="button"
+                onClick={handleExportStatementCsv}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-bold hover:opacity-90 shadow-sm"
+              >
+                <FileText size={14} /> Export CSV
+              </button>
+            </div>
           }
         />
         
@@ -910,7 +1160,7 @@ export default function CreditRecordPage() {
                     <label className="block text-xs font-bold text-muted-foreground capitalize tracking-wider mb-1.5">Amount to pay</label>
                     <div className="relative">
                       <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground font-black text-xs">
-                        {currentStore?.currency || 'KSh'}
+                        {currentStore?.currency || '$'}
                       </span>
                       <input 
                         type="number" 
@@ -1152,7 +1402,7 @@ export default function CreditRecordPage() {
                   <div>
                     <label className="block text-xs font-bold text-muted-foreground  capitalize tracking-wider mb-2">Amount to pay</label>
                     <div className="relative">
-                      <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-black">{currentStore?.currency || 'KSh'}</span>
+                      <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-black">{currentStore?.currency || '$'}</span>
                       <input 
                         type="number" 
                         value={payAmount} 
@@ -1267,7 +1517,7 @@ export default function CreditRecordPage() {
             </div>
             
             <button 
-              onClick={() => setShowAdd(true)}
+              onClick={openAddModal}
               className="flex items-center justify-center gap-2 px-5 py-2.5 bg-primary text-primary-foreground rounded-xl text-sm font-bold hover:bg-primary/90 transition-all shadow-sm w-full sm:w-auto"
             >
               <Plus size={18} />
@@ -1361,12 +1611,37 @@ export default function CreditRecordPage() {
         {/* Content Area */}
         {tab === 'customers' ? (
            <>
+             {/* Credit Aging Buckets */}
+             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-5">
+               {([
+                 { key: '0-15' as const, label: '0–15 Days', amount: agingSummary.b0_15, cls: 'text-emerald-600 dark:text-emerald-400' },
+                 { key: '16-30' as const, label: '16–30 Days', amount: agingSummary.b16_30, cls: 'text-amber-600 dark:text-amber-400' },
+                 { key: '30+' as const, label: '30+ Days Overdue', amount: agingSummary.b30Plus, cls: 'text-destructive' },
+               ]).map(b => (
+                 <button
+                   key={b.key}
+                   type="button"
+                   onClick={() => setAgingFilter(agingFilter === b.key ? 'all' : b.key)}
+                   className={`text-left p-4 rounded-2xl border bg-card shadow-sm transition-all ${
+                     agingFilter === b.key ? 'ring-2 ring-primary/30 border-primary' : 'border-border hover:border-primary/40'
+                   }`}
+                 >
+                   <div className="flex items-center justify-between text-xs font-bold text-muted-foreground">
+                     <span>{b.label}</span>
+                     {agingFilter === b.key && <span className="text-[10px] text-primary">Filtered</span>}
+                   </div>
+                   <p className={`text-xl font-black mt-1 ${b.cls}`}>{formatCurrency(b.amount)}</p>
+                 </button>
+               ))}
+             </div>
+
              {/* Desktop Table */}
              <div className="hidden md:block bg-card rounded-2xl border border-border shadow-sm overflow-hidden">
                <table className="w-full text-left border-collapse">
                  <thead>
                    <tr className="border-b border-border/50 bg-muted/10">
                      <th className="px-6 py-4 text-[11px] font-bold text-muted-foreground  capitalize tracking-widest">Customer Details</th>
+                     <th className="px-6 py-4 text-[11px] font-bold text-muted-foreground  capitalize tracking-widest text-center">Aging</th>
                      <th className="px-6 py-4 text-[11px] font-bold text-muted-foreground  capitalize tracking-widest text-center">Records</th>
                      <th className="px-6 py-4 text-[11px] font-bold text-muted-foreground  capitalize tracking-widest text-right">Total Debt</th>
                    </tr>
@@ -1374,7 +1649,7 @@ export default function CreditRecordPage() {
                  <tbody className="divide-y divide-border/50">
                    {filteredDebts.length === 0 ? (
                      <tr>
-                       <td colSpan={3} className="px-6 py-16 text-center">
+                       <td colSpan={4} className="px-6 py-16 text-center">
                          <Users size={40} className="mx-auto mb-4 text-muted-foreground/30" />
                          <p className="font-bold text-foreground text-lg mb-1">No credit records found</p>
                          <p className="text-muted-foreground text-sm">Create a credit record to track debts.</p>
@@ -1397,6 +1672,17 @@ export default function CreditRecordPage() {
                                  {debt.customer_phone && <span className="text-xs text-muted-foreground mt-0.5">{debt.customer_phone}</span>}
                               </div>
                            </div>
+                         </td>
+                         <td className="px-6 py-4 text-center">
+                           <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                             debt.aging_bucket === '30+'
+                               ? 'bg-destructive/15 text-destructive'
+                               : debt.aging_bucket === '16-30'
+                                 ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                 : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                           }`}>
+                             {debt.aging_bucket === '30+' ? `30+ Days (${debt.max_age_days}d)` : `${debt.aging_bucket} Days`}
+                           </span>
                          </td>
                          <td className="px-6 py-4 text-center">
                            <span className="inline-flex items-center justify-center bg-muted text-foreground rounded-lg px-3 py-1 text-xs font-bold border border-border">
@@ -1621,34 +1907,117 @@ export default function CreditRecordPage() {
               </button>
             </div>
             
-            <div className="p-6 sm:p-8">
-              {customers.length === 0 ? (
+            <div className="p-6 sm:p-8 space-y-5">
+              {/* Credit Type Switcher (Customer vs Supplier) */}
+              <div className="flex bg-muted p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setAddCreditType('customer')}
+                  className={`flex-1 py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${addCreditType === 'customer' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+                >
+                  <Users size={14} />
+                  Customer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAddCreditType('supplier')}
+                  className={`flex-1 py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${addCreditType === 'supplier' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+                >
+                  <Building2 size={14} />
+                  Supplier
+                </button>
+              </div>
+
+              {addCreditType === 'customer' && storeCustomers.length === 0 ? (
                 <div className="text-center py-8">
                   <User size={40} className="mx-auto mb-4 text-muted-foreground/30" />
                   <p className="font-bold text-foreground mb-2">No customers available</p>
-                  <p className="text-muted-foreground text-sm">Add customers first before creating credit records.</p>
+                  <p className="text-muted-foreground text-sm">Add customers first before creating customer credit records.</p>
                 </div>
               ) : (
                 <form onSubmit={handleAddCredit} className="space-y-5">
-                  <div>
-                    <label className="block text-xs font-bold text-muted-foreground  capitalize tracking-wider mb-2">Customer <span className="text-destructive">*</span></label>
-                    <select 
-                      value={addCustomerId} 
-                      onChange={e => setAddCustomerId(e.target.value)}
-                      className="w-full px-4 py-2 h-11 rounded-xl border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-sm transition-all appearance-none"
-                      required
-                    >
-                      <option value="">Select Customer</option>
-                      {customers.map(c => (
-                        <option key={c.id} value={c.id}>{c.name} {c.phone ? `- ${c.phone}` : ''}</option>
-                      ))}
-                    </select>
-                  </div>
+                  {addCreditType === 'customer' ? (
+                    <div>
+                      <label className="block text-xs font-bold text-muted-foreground capitalize tracking-wider mb-2">Customer <span className="text-destructive">*</span></label>
+                      <select 
+                        value={addCustomerId} 
+                        onChange={e => setAddCustomerId(e.target.value)}
+                        className="w-full px-4 py-2 h-11 rounded-xl border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-sm transition-all appearance-none"
+                        required
+                      >
+                        <option value="">Select Customer</option>
+                        {storeCustomers.map(c => (
+                          <option key={c.id} value={c.id}>{c.name} {c.phone ? `- ${c.phone}` : ''}</option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-xs font-bold text-muted-foreground capitalize tracking-wider">Supplier <span className="text-destructive">*</span></label>
+                        <div className="inline-flex bg-muted p-0.5 rounded-lg text-[11px] font-bold">
+                          <button
+                            type="button"
+                            onClick={() => setSupplierEntryMode('select')}
+                            className={`px-2.5 py-1 rounded-md transition-all ${supplierEntryMode === 'select' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+                          >
+                            Select Supplier
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSupplierEntryMode('manual')}
+                            className={`px-2.5 py-1 rounded-md transition-all ${supplierEntryMode === 'manual' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+                          >
+                            Enter Manually
+                          </button>
+                        </div>
+                      </div>
+
+                      {supplierEntryMode === 'select' ? (
+                        <div>
+                          <select
+                            value={addSupplierId}
+                            onChange={e => setAddSupplierId(e.target.value)}
+                            className="w-full px-4 py-2 h-11 rounded-xl border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-sm transition-all appearance-none"
+                            required
+                          >
+                            <option value="">Select Supplier</option>
+                            {storeSuppliers.map(s => (
+                              <option key={s.id} value={s.id}>{s.name} {s.phone ? `- ${s.phone}` : ''}</option>
+                            ))}
+                          </select>
+                          {storeSuppliers.length === 0 && (
+                            <p className="text-xs text-muted-foreground mt-1.5">
+                              No saved suppliers in this store yet. Switch to <button type="button" onClick={() => setSupplierEntryMode('manual')} className="text-primary font-semibold hover:underline">Enter Manually</button>.
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          <input
+                            type="text"
+                            value={manualSupplierName}
+                            onChange={e => setManualSupplierName(e.target.value)}
+                            placeholder="Enter supplier name..."
+                            className="w-full px-4 py-2 h-11 rounded-xl border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-sm transition-all"
+                            required
+                          />
+                          <input
+                            type="text"
+                            value={manualSupplierPhone}
+                            onChange={e => setManualSupplierPhone(e.target.value)}
+                            placeholder="Supplier phone (optional)"
+                            className="w-full px-4 py-2 h-11 rounded-xl border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-sm transition-all"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div>
                     <label className="block text-xs font-bold text-muted-foreground  capitalize tracking-wider mb-2">Amount <span className="text-destructive">*</span></label>
                     <div className="relative">
-                      <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-black">{currentStore?.currency || 'KSh'}</span>
+                      <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-black">{currentStore?.currency || '$'}</span>
                       <input 
                         type="number" 
                         value={addAmount} 

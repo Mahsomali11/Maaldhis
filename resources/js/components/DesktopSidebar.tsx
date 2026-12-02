@@ -27,6 +27,13 @@ const mainNav = [
   { label: 'Sales Report', icon: BarChart3, path: '/sales-report' },
 ];
 
+const dentalReportsSubItems = [
+  { label: 'Procedure Revenue', path: '/dental/reports/procedures' },
+  { label: 'Doctor Production', path: '/dental/reports/doctors' },
+  { label: 'Patient Balances', path: '/dental/reports/balances' },
+  { label: 'Supplies Usage', path: '/dental/reports/supplies' },
+];
+
 const dentalMainNav = [
   { label: 'Clinic Dashboard', icon: LayoutDashboard, path: '/dental/dashboard' },
   { label: 'Patients', icon: Users, path: '/patients' },
@@ -35,6 +42,7 @@ const dentalMainNav = [
   { label: 'Dental Charting', icon: HeartPulse, path: '/dental-charting' },
   { label: 'Treatment Billing', icon: Stethoscope, path: '/dental-billing' },
   { label: 'Dental Catalog', icon: Layers, path: '/dental-catalog' },
+  { label: 'Dental Reports', icon: BarChart3, path: '/dental/reports/procedures', subItems: dentalReportsSubItems },
 ];
 
 const hrmSubItems = [
@@ -56,8 +64,11 @@ const moduleNav = [
   { label: 'Purchases', icon: ShoppingCart, path: '/purchases' },
   { label: 'Stock Transfers', icon: ArrowLeftRight, path: '/stock-transfers' },
   { label: 'Receipt History', icon: Clock, path: '/receipt-history' },
+  { label: 'Quotes & Deliveries', icon: FileText, path: '/quotes-deliveries' },
   { label: 'HRM & Attendance', icon: UserCheck, path: '/hrm/attendance', subItems: hrmSubItems },
   { label: 'Staff Accounts', icon: UserCog, path: '/staff-accounts' },
+  { label: 'Activity Log', icon: ShieldCheck, path: '/activity-log' },
+  { label: 'Shift Close (Z-Report)', icon: CalendarCheck, path: '/shift-close' },
   { label: 'Stock Report', icon: FileText, path: '/stock-report' },
 ];
 
@@ -68,6 +79,8 @@ const dentalModuleNav = [
   { label: 'Cash Flow', icon: TrendingUp, path: '/cash-flow' },
   { label: 'HRM & Attendance', icon: UserCheck, path: '/hrm/attendance', subItems: hrmSubItems },
   { label: 'Staff Accounts', icon: UserCog, path: '/staff-accounts' },
+  { label: 'Activity Log', icon: ShieldCheck, path: '/activity-log' },
+  { label: 'Shift Close (Z-Report)', icon: CalendarCheck, path: '/shift-close' },
 ];
 
 const pharmacyMainNav = [
@@ -93,8 +106,10 @@ const pharmacyModuleNav = [
   { label: 'Cash Flow', icon: TrendingUp, path: '/cash-flow' },
   { label: 'Credit Record', icon: CreditCard, path: '/credit-record' },
   { label: 'Receipt History', icon: Clock, path: '/receipt-history' },
+  { label: 'Quotes & Deliveries', icon: FileText, path: '/quotes-deliveries' },
   { label: 'HRM & Attendance', icon: UserCheck, path: '/hrm/attendance', subItems: hrmSubItems },
   { label: 'Staff Accounts', icon: UserCog, path: '/staff-accounts' },
+  { label: 'Activity Log', icon: ShieldCheck, path: '/activity-log' },
 ];
 
 const hrmMainNav = [
@@ -406,6 +421,7 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
           '/receipt-history',
           '/expenses',
           '/cash-flow',
+          '/shift-close',
           '/profile',
           '/help',
         ];
@@ -435,6 +451,11 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
           '/dental-charting',
           '/dental-billing',
           '/dental-catalog',
+          '/shift-close',
+          '/dental/reports/procedures',
+          '/dental/reports/doctors',
+          '/dental/reports/balances',
+          '/dental/reports/supplies',
           '/profile',
           '/learning-center',
           '/help',
@@ -463,6 +484,7 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
           '/dental-catalog',
           '/expenses',
           '/cash-flow',
+          '/shift-close',
           '/profile',
           '/learning-center',
           '/help',
@@ -472,7 +494,7 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
     }
 
     if (role === 'cashier' || role === 'billing_clerk') {
-      const allowedPaths = ['/dashboard', '/start-sale', '/receipt-history', '/returns', '/customers', '/profile', '/help', '/expenses', '/patients', '/appointments', '/dental-charting', '/dental-billing', '/dental-catalog'];
+      const allowedPaths = ['/dashboard', '/start-sale', '/receipt-history', '/quotes-deliveries', '/returns', '/customers', '/profile', '/help', '/expenses', '/patients', '/appointments', '/dental-charting', '/dental-billing', '/dental-catalog'];
       return allowedPaths.includes(path);
     }
     if (role === 'inventory_manager') {
@@ -637,6 +659,8 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
                <SidebarNavItem {...sharedNavProps} label="Stores" icon={Store} path="/admin/stores" />
                <SidebarNavItem {...sharedNavProps} label="Business Models" icon={Briefcase} path="/admin/business-models" />
                <SidebarNavItem {...sharedNavProps} label="Licenses" icon={ShieldCheck} path="/admin/licenses" />
+               <SidebarNavItem {...sharedNavProps} label="License Billing" icon={Receipt} path="/admin/license-billing" />
+               <SidebarNavItem {...sharedNavProps} label="Audit History" icon={Clock} path="/admin/audit-history" />
                <SidebarNavItem {...sharedNavProps} label="Subscriptions" icon={CreditCard} path="/admin/subscriptions" />
                <SidebarNavItem {...sharedNavProps} label="Payments" icon={DollarSign} path="/admin/payments" />
                <SidebarNavItem {...sharedNavProps} label="Users" icon={Users} path="/admin/users" />
@@ -645,6 +669,9 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
                <SidebarNavItem {...sharedNavProps} label="Support" icon={HelpCircle} path="/admin/support" />
                <SidebarNavItem {...sharedNavProps} label="Exchange Rates" icon={ArrowLeftRight} path="/admin/exchange-rates" />
                <SidebarNavItem {...sharedNavProps} label="M-Pesa Config" icon={Smartphone} path="/admin/mpesa-settings" />
+               <SidebarNavItem {...sharedNavProps} label="Global Audit Logs" icon={ShieldCheck} path="/admin/audit-logs" />
+               <SidebarNavItem {...sharedNavProps} label="Announcements" icon={FileText} path="/admin/announcements" />
+               <SidebarNavItem {...sharedNavProps} label="System Health" icon={Database} path="/admin/system-health" />
              </div>
           ) : (
             <>

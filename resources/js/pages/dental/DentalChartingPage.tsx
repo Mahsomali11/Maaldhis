@@ -1,9 +1,10 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { router } from '@inertiajs/react';
 import PageHeader from '@/components/PageHeader';
+import { PrintableTreatmentPlanModal } from '@/components/dental/DentalPrintModals';
 import { useApp } from '@/context/AppContext';
 import { api as apiClient } from '@/api';
-import type { Patient, DentalChartEntry } from '@/types';
+import type { Patient, DentalChartEntry, DentalToothHistory } from '@/types';
 import { toast } from 'sonner';
 import {
   HeartPulse, User, Search, Plus, Save, RotateCcw, AlertTriangle,
@@ -15,11 +16,47 @@ import {
 // Lower: 32-17 (Lower Right 32-25, Lower Left 24-17)
 interface ToothDef {
   num: number;
+  code?: string;
   fdi: number;
   name: string;
   arch: 'upper' | 'lower';
   quadrant: 'UR' | 'UL' | 'LL' | 'LR';
 }
+
+const PEDIATRIC_TOOTH_DEFINITIONS: ToothDef[] = [
+  // Upper Right (A to E)
+  { num: 101, code: 'A', fdi: 55, name: 'Primary Upper Right 2nd Molar', arch: 'upper', quadrant: 'UR' },
+  { num: 102, code: 'B', fdi: 54, name: 'Primary Upper Right 1st Molar', arch: 'upper', quadrant: 'UR' },
+  { num: 103, code: 'C', fdi: 53, name: 'Primary Upper Right Canine', arch: 'upper', quadrant: 'UR' },
+  { num: 104, code: 'D', fdi: 52, name: 'Primary Upper Right Lateral Incisor', arch: 'upper', quadrant: 'UR' },
+  { num: 105, code: 'E', fdi: 51, name: 'Primary Upper Right Central Incisor', arch: 'upper', quadrant: 'UR' },
+  // Upper Left (F to J)
+  { num: 106, code: 'F', fdi: 61, name: 'Primary Upper Left Central Incisor', arch: 'upper', quadrant: 'UL' },
+  { num: 107, code: 'G', fdi: 62, name: 'Primary Upper Left Lateral Incisor', arch: 'upper', quadrant: 'UL' },
+  { num: 108, code: 'H', fdi: 63, name: 'Primary Upper Left Canine', arch: 'upper', quadrant: 'UL' },
+  { num: 109, code: 'I', fdi: 64, name: 'Primary Upper Left 1st Molar', arch: 'upper', quadrant: 'UL' },
+  { num: 110, code: 'J', fdi: 65, name: 'Primary Upper Left 2nd Molar', arch: 'upper', quadrant: 'UL' },
+  // Lower Left (K to O)
+  { num: 111, code: 'K', fdi: 75, name: 'Primary Lower Left 2nd Molar', arch: 'lower', quadrant: 'LL' },
+  { num: 112, code: 'L', fdi: 74, name: 'Primary Lower Left 1st Molar', arch: 'lower', quadrant: 'LL' },
+  { num: 113, code: 'M', fdi: 73, name: 'Primary Lower Left Canine', arch: 'lower', quadrant: 'LL' },
+  { num: 114, code: 'N', fdi: 72, name: 'Primary Lower Left Lateral Incisor', arch: 'lower', quadrant: 'LL' },
+  { num: 115, code: 'O', fdi: 71, name: 'Primary Lower Left Central Incisor', arch: 'lower', quadrant: 'LL' },
+  // Lower Right (P to T)
+  { num: 116, code: 'P', fdi: 81, name: 'Primary Lower Right Central Incisor', arch: 'lower', quadrant: 'LR' },
+  { num: 117, code: 'Q', fdi: 82, name: 'Primary Lower Right Lateral Incisor', arch: 'lower', quadrant: 'LR' },
+  { num: 118, code: 'R', fdi: 83, name: 'Primary Lower Right Canine', arch: 'lower', quadrant: 'LR' },
+  { num: 119, code: 'S', fdi: 84, name: 'Primary Lower Right 1st Molar', arch: 'lower', quadrant: 'LR' },
+  { num: 120, code: 'T', fdi: 85, name: 'Primary Lower Right 2nd Molar', arch: 'lower', quadrant: 'LR' },
+];
+
+const SURFACE_OPTIONS = [
+  { code: 'M', label: 'Mesial (M)' },
+  { code: 'O', label: 'Occlusal / Incisal (O/I)' },
+  { code: 'D', label: 'Distal (D)' },
+  { code: 'B', label: 'Buccal / Facial (B/F)' },
+  { code: 'L', label: 'Lingual / Palatal (L)' },
+];
 
 const TOOTH_DEFINITIONS: ToothDef[] = [
   // Upper Right (1 to 8)
@@ -75,7 +112,7 @@ const CONDITION_STYLES: Record<DentalChartEntry['condition_status'], { label: st
 };
 
 export default function DentalChartingPage() {
-  const { currentStore, user } = useApp();
+  const { currentStore, user, formatCurrency } = useApp();
   const navigate = (url: string) => router.visit(url);
 
   const [patients, setPatients] = useState<Patient[]>([]);
@@ -85,14 +122,21 @@ export default function DentalChartingPage() {
   const [loading, setLoading] = useState(false);
   const [activeTooth, setActiveTooth] = useState<ToothDef | null>(null);
   const [savingTooth, setSavingTooth] = useState(false);
+  const [dentitionType, setDentitionType] = useState<'adult' | 'pediatric'>('adult');
+  const [showPlanPrint, setShowPlanPrint] = useState(false);
+  const [toothHistory, setToothHistory] = useState<DentalToothHistory[]>([]);
 
   // Form for selected tooth
   const [toothForm, setToothForm] = useState({
     condition_status: 'healthy' as DentalChartEntry['condition_status'],
     surface: '',
+    surfaces: [] as string[],
     diagnosis: '',
+    icd_code: '',
     treatment_plan: '',
+    cdt_code: '',
     notes: '',
+    radiograph_notes: '',
   });
 
   // Load patients list on mount
@@ -129,12 +173,15 @@ export default function DentalChartingPage() {
     const map: Record<number, DentalChartEntry> = {};
     if (data) {
       data.forEach((entry: any) => {
-        map[entry.tooth_number] = entry as DentalChartEntry;
+        const entryDentition = entry.dentition_type || 'adult';
+        if (entryDentition === dentitionType) {
+          map[entry.tooth_number] = entry as DentalChartEntry;
+        }
       });
     }
     setChartEntries(map);
     setLoading(false);
-  }, [currentStore?.id]);
+  }, [currentStore?.id, dentitionType]);
 
   useEffect(() => {
     if (selectedPatientId) {
@@ -148,22 +195,54 @@ export default function DentalChartingPage() {
     setActiveTooth(tooth);
     const existing = chartEntries[tooth.num];
     if (existing) {
+      const existingSurfaces = Array.isArray(existing.surfaces)
+        ? existing.surfaces
+        : (existing.surface ? existing.surface.split(/[\s,]+/).filter(Boolean) : []);
       setToothForm({
         condition_status: existing.condition_status,
         surface: existing.surface || '',
+        surfaces: existingSurfaces,
         diagnosis: existing.diagnosis || '',
+        icd_code: existing.icd_code || '',
         treatment_plan: existing.treatment_plan || '',
+        cdt_code: existing.cdt_code || '',
         notes: existing.notes || '',
+        radiograph_notes: existing.radiograph_notes || '',
       });
     } else {
       setToothForm({
         condition_status: 'healthy',
         surface: '',
+        surfaces: [],
         diagnosis: '',
+        icd_code: '',
         treatment_plan: '',
+        cdt_code: '',
         notes: '',
+        radiograph_notes: '',
       });
     }
+    setToothHistory([]);
+    if (currentStore?.id && selectedPatientId) {
+      fetch(`/api/dental/charts/history?store_id=${currentStore.id}&patient_id=${selectedPatientId}&tooth_number=${tooth.num}&dentition_type=${dentitionType}`, {
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      })
+        .then(r => (r.ok ? r.json() : []))
+        .then(rows => {
+          if (Array.isArray(rows)) setToothHistory(rows);
+        })
+        .catch(() => {});
+    }
+  };
+
+  const toggleSurface = (code: string) => {
+    setToothForm(prev => {
+      const next = prev.surfaces.includes(code)
+        ? prev.surfaces.filter(s => s !== code)
+        : [...prev.surfaces, code];
+      return { ...prev, surfaces: next, surface: next.join(',') };
+    });
   };
 
   const saveToothDiagnosis = async (e: React.FormEvent) => {
@@ -171,43 +250,46 @@ export default function DentalChartingPage() {
     if (!currentStore?.id || !selectedPatientId || !activeTooth) return;
 
     setSavingTooth(true);
-    const existing = chartEntries[activeTooth.num];
+    const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
     const payload = {
       store_id: currentStore.id,
       patient_id: selectedPatientId,
+      dentition_type: dentitionType,
       tooth_number: activeTooth.num,
+      tooth_code: activeTooth.code || String(activeTooth.num),
+      fdi_number: String(activeTooth.fdi),
       tooth_name: activeTooth.name,
       condition_status: toothForm.condition_status,
-      surface: toothForm.surface.trim(),
+      surface: toothForm.surface.trim() || toothForm.surfaces.join(','),
+      surfaces: toothForm.surfaces,
       diagnosis: toothForm.diagnosis.trim(),
+      icd_code: toothForm.icd_code.trim() || null,
       treatment_plan: toothForm.treatment_plan.trim(),
+      cdt_code: toothForm.cdt_code.trim() || null,
       notes: toothForm.notes.trim(),
-      updated_by: user?.id || null,
+      radiograph_notes: toothForm.radiograph_notes.trim() || null,
     };
 
-    if (existing) {
-      const { error } = await apiClient
-        .from('dental_charts')
-        .update(payload as any)
-        .eq('id', existing.id);
-      if (error) {
-        toast.error('Failed to update tooth diagnosis');
+    try {
+      const res = await fetch('/api/dental/charts/upsert', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...(csrfToken ? { 'X-CSRF-TOKEN': csrfToken } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        toast.error('Failed to save tooth diagnosis');
       } else {
-        toast.success(`Tooth #${activeTooth.num} (${activeTooth.fdi}) updated`);
+        toast.success(`Tooth #${activeTooth.code || activeTooth.num} (FDI ${activeTooth.fdi}) saved`);
         setActiveTooth(null);
         loadChart(selectedPatientId);
       }
-    } else {
-      const { error } = await apiClient
-        .from('dental_charts')
-        .insert(payload as any);
-      if (error) {
-        toast.error('Failed to record tooth diagnosis');
-      } else {
-        toast.success(`Tooth #${activeTooth.num} (${activeTooth.fdi}) recorded`);
-        setActiveTooth(null);
-        loadChart(selectedPatientId);
-      }
+    } catch {
+      toast.error('Failed to save tooth diagnosis');
     }
     setSavingTooth(false);
   };
@@ -256,25 +338,27 @@ export default function DentalChartingPage() {
   }, [chartEntries]);
 
   // Tooth arch groups
-  const upperRightTeeth = TOOTH_DEFINITIONS.filter(t => t.quadrant === 'UR');
-  const upperLeftTeeth = TOOTH_DEFINITIONS.filter(t => t.quadrant === 'UL');
-  const lowerLeftTeeth = TOOTH_DEFINITIONS.filter(t => t.quadrant === 'LL');
-  const lowerRightTeeth = TOOTH_DEFINITIONS.filter(t => t.quadrant === 'LR');
+  const activeTeeth = dentitionType === 'pediatric' ? PEDIATRIC_TOOTH_DEFINITIONS : TOOTH_DEFINITIONS;
+  const upperRightTeeth = activeTeeth.filter(t => t.quadrant === 'UR');
+  const upperLeftTeeth = activeTeeth.filter(t => t.quadrant === 'UL');
+  const lowerLeftTeeth = activeTeeth.filter(t => t.quadrant === 'LL');
+  const lowerRightTeeth = activeTeeth.filter(t => t.quadrant === 'LR');
 
   const renderToothCell = (tooth: ToothDef) => {
     const entry = chartEntries[tooth.num];
     const status: DentalChartEntry['condition_status'] = entry?.condition_status || 'healthy';
     const style = CONDITION_STYLES[status];
+    const displayNum = tooth.code || tooth.num;
 
     return (
       <button
         key={tooth.num}
         onClick={() => openToothModal(tooth)}
-        title={`#${tooth.num} (FDI ${tooth.fdi}): ${tooth.name} - ${style.label}`}
+        title={`#${displayNum} (FDI ${tooth.fdi}): ${tooth.name} - ${style.label}`}
         className={`flex flex-col items-center justify-between p-2 rounded-xl border transition-all text-center relative group min-w-[56px] max-w-[70px] flex-1 hover:scale-105 shadow-sm ${style.bg} ${style.border}`}
       >
         <span className="text-[10px] font-mono font-bold text-muted-foreground group-hover:text-foreground">
-          #{tooth.num}
+          #{displayNum}
         </span>
 
         {/* Anatomical Tooth Visual Box */}
@@ -301,13 +385,22 @@ export default function DentalChartingPage() {
         title="Interactive Dental Odontogram & Charting"
         rightAction={
           selectedPatient && (
-            <button
-              onClick={() => navigate(`/dental-billing?patient_id=${selectedPatient.id}`)}
-              className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2 rounded-md text-sm font-bold shadow-sm hover:opacity-90"
-            >
-              <Stethoscope size={16} />
-              <span>Bill Treatments</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setShowPlanPrint(true)}
+                className="flex items-center gap-2 bg-card border border-border text-foreground px-3.5 py-2 rounded-md text-sm font-bold shadow-sm hover:bg-muted"
+              >
+                <Printer size={15} />
+                <span>Print Treatment Plan</span>
+              </button>
+              <button
+                onClick={() => navigate(`/dental-billing?patient_id=${selectedPatient.id}`)}
+                className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2 rounded-md text-sm font-bold shadow-sm hover:opacity-90"
+              >
+                <Stethoscope size={16} />
+                <span>Bill Treatments</span>
+              </button>
+            </div>
           )
         }
       />
@@ -378,14 +471,39 @@ export default function DentalChartingPage() {
 
         {/* Odontogram Visual Chart (Universal 1 to 32 & FDI) */}
         <div className="bg-card rounded-2xl border border-border p-6 shadow-sm space-y-8">
-          <div className="flex items-center justify-between border-b border-border pb-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border pb-3">
             <div className="flex items-center gap-2">
               <HeartPulse size={18} className="text-cyan-500" />
-              <h2 className="text-base font-bold text-foreground">Adult Odontogram Chart (Universal 1–32 / FDI)</h2>
+              <h2 className="text-base font-bold text-foreground">
+                {dentitionType === 'pediatric'
+                  ? 'Pediatric / Primary Odontogram (A–T / FDI 51–85)'
+                  : 'Adult Odontogram Chart (Universal 1–32 / FDI 11–48)'}
+              </h2>
             </div>
-            <span className="text-xs text-muted-foreground font-mono">
-              Maxillary (Upper) & Mandibular (Lower) Arches
-            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setDentitionType('adult')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                  dentitionType === 'adult'
+                    ? 'bg-cyan-600 text-white border-cyan-600'
+                    : 'bg-muted/40 text-muted-foreground border-border hover:bg-muted'
+                }`}
+              >
+                Adult (1–32)
+              </button>
+              <button
+                type="button"
+                onClick={() => setDentitionType('pediatric')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                  dentitionType === 'pediatric'
+                    ? 'bg-cyan-600 text-white border-cyan-600'
+                    : 'bg-muted/40 text-muted-foreground border-border hover:bg-muted'
+                }`}
+              >
+                Pediatric (A–T)
+              </button>
+            </div>
           </div>
 
           {/* Upper Arch (Maxillary) */}
@@ -567,7 +685,7 @@ export default function DentalChartingPage() {
             <div className="flex items-start justify-between border-b border-border pb-4 mb-5">
               <div>
                 <span className="text-xs font-mono text-cyan-500 font-bold">
-                  UNIVERSAL #{activeTooth.num} · FDI {activeTooth.fdi} · {activeTooth.quadrant} QUADRANT
+                  UNIVERSAL #{activeTooth.code || activeTooth.num} · FDI {activeTooth.fdi} · {activeTooth.quadrant} QUADRANT
                 </span>
                 <h2 className="text-lg font-bold text-foreground mt-0.5">{activeTooth.name}</h2>
               </div>
@@ -593,42 +711,89 @@ export default function DentalChartingPage() {
               </div>
 
               <div>
-                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-1">
-                  Surface Involved (Optional: O, M, D, B, L)
+                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-1.5">
+                  5-Surface Involvement (M / O-I / D / B-F / L)
                 </label>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {SURFACE_OPTIONS.map((s) => {
+                    const active = toothForm.surfaces.includes(s.code);
+                    return (
+                      <button
+                        key={s.code}
+                        type="button"
+                        onClick={() => toggleSurface(s.code)}
+                        className={`px-2.5 py-1 rounded-md text-xs font-mono font-bold border transition-colors ${
+                          active
+                            ? 'bg-cyan-600 text-white border-cyan-600'
+                            : 'bg-muted/40 text-muted-foreground border-border hover:bg-muted'
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    );
+                  })}
+                </div>
                 <input
                   type="text"
                   value={toothForm.surface}
                   onChange={e => setToothForm({ ...toothForm, surface: e.target.value.toUpperCase() })}
-                  placeholder="e.g. MOD (Mesial-Occlusal-Distal)"
-                  className="w-full px-3.5 h-10 rounded-lg border border-input bg-background text-sm text-foreground uppercase font-mono"
+                  placeholder="e.g. M,O,D"
+                  className="w-full px-3.5 h-9 rounded-lg border border-input bg-background text-xs text-foreground uppercase font-mono"
                 />
               </div>
 
-              <div>
-                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-1">
-                  Clinical Diagnosis
-                </label>
-                <input
-                  type="text"
-                  value={toothForm.diagnosis}
-                  onChange={e => setToothForm({ ...toothForm, diagnosis: e.target.value })}
-                  placeholder="e.g. Deep dentin caries, irreversible pulpitis, chipped cusp..."
-                  className="w-full px-3.5 h-10 rounded-lg border border-input bg-background text-sm text-foreground"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-1">
+                    Clinical Diagnosis
+                  </label>
+                  <input
+                    type="text"
+                    value={toothForm.diagnosis}
+                    onChange={e => setToothForm({ ...toothForm, diagnosis: e.target.value })}
+                    placeholder="e.g. Deep dentin caries, irreversible pulpitis..."
+                    className="w-full px-3.5 h-10 rounded-lg border border-input bg-background text-sm text-foreground"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-1">
+                    ICD-10 Code
+                  </label>
+                  <input
+                    type="text"
+                    value={toothForm.icd_code}
+                    onChange={e => setToothForm({ ...toothForm, icd_code: e.target.value.toUpperCase() })}
+                    placeholder="e.g. K02.9"
+                    className="w-full px-3.5 h-10 rounded-lg border border-input bg-background text-sm font-mono text-foreground"
+                  />
+                </div>
               </div>
 
-              <div>
-                <label className="text-xs font-bold text-cyan-500 uppercase tracking-wider block mb-1">
-                  Recommended Treatment Plan
-                </label>
-                <input
-                  type="text"
-                  value={toothForm.treatment_plan}
-                  onChange={e => setToothForm({ ...toothForm, treatment_plan: e.target.value })}
-                  placeholder="e.g. Composite Restoration, Root Canal + PFM Crown, Extraction"
-                  className="w-full px-3.5 h-10 rounded-lg border border-cyan-500/30 bg-background text-sm text-foreground font-medium"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-bold text-cyan-500 uppercase tracking-wider block mb-1">
+                    Recommended Treatment Plan
+                  </label>
+                  <input
+                    type="text"
+                    value={toothForm.treatment_plan}
+                    onChange={e => setToothForm({ ...toothForm, treatment_plan: e.target.value })}
+                    placeholder="e.g. Composite Restoration, Root Canal + PFM Crown"
+                    className="w-full px-3.5 h-10 rounded-lg border border-cyan-500/30 bg-background text-sm text-foreground font-medium"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-cyan-500 uppercase tracking-wider block mb-1">
+                    CDT Code
+                  </label>
+                  <input
+                    type="text"
+                    value={toothForm.cdt_code}
+                    onChange={e => setToothForm({ ...toothForm, cdt_code: e.target.value.toUpperCase() })}
+                    placeholder="e.g. D2391"
+                    className="w-full px-3.5 h-10 rounded-lg border border-cyan-500/30 bg-background text-sm font-mono text-foreground"
+                  />
+                </div>
               </div>
 
               <div>
@@ -643,6 +808,49 @@ export default function DentalChartingPage() {
                   className="w-full p-3 rounded-lg border border-input bg-background text-sm text-foreground"
                 />
               </div>
+
+              <div>
+                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-1">
+                  Radiograph / X-Ray & Clinical Findings
+                </label>
+                <textarea
+                  rows={2}
+                  value={toothForm.radiograph_notes}
+                  onChange={e => setToothForm({ ...toothForm, radiograph_notes: e.target.value })}
+                  placeholder="e.g. PA X-ray shows periapical radiolucency, bone level normal..."
+                  className="w-full p-3 rounded-lg border border-input bg-background text-sm text-foreground"
+                />
+              </div>
+
+              {toothHistory.length > 0 && (
+                <div className="bg-muted/30 border border-border rounded-xl p-3 space-y-2 max-h-40 overflow-y-auto">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground block">
+                    Tooth Treatment History ({toothHistory.length})
+                  </span>
+                  <div className="space-y-1.5">
+                    {toothHistory.map((h) => (
+                      <div key={h.id} className="text-xs border-l-2 border-cyan-500 pl-2.5 py-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold capitalize">{h.condition_status.replace('_', ' ')}</span>
+                          <span className="text-[10px] font-mono text-muted-foreground">
+                            {String(h.created_at).split('T')[0]}
+                          </span>
+                        </div>
+                        {(h.treatment_plan || h.diagnosis) && (
+                          <div className="text-muted-foreground">
+                            {[h.diagnosis, h.treatment_plan].filter(Boolean).join(' · ')}
+                          </div>
+                        )}
+                        {h.radiograph_notes && (
+                          <div className="text-[11px] text-cyan-600 dark:text-cyan-400">
+                            X-Ray: {h.radiograph_notes}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 border-t border-border">
                 {toothForm.treatment_plan ? (
@@ -675,6 +883,16 @@ export default function DentalChartingPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {showPlanPrint && selectedPatient && (
+        <PrintableTreatmentPlanModal
+          store={currentStore}
+          patient={selectedPatient}
+          entries={Object.values(chartEntries)}
+          onClose={() => setShowPlanPrint(false)}
+          formatCurrency={formatCurrency}
+        />
       )}
     </div>
   );

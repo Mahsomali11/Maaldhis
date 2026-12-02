@@ -29,7 +29,7 @@ export default function CreateStorePage() {
   const [phone, setPhone] = useState('');
   const [phoneError, setPhoneError] = useState('');
   const [country, setCountry] = useState('');
-  const [currency, setCurrency] = useState('KES');
+  const [currency] = useState('$');
   const [businessType, setBusinessType] = useState<string>('standard_retail');
   const [currencies, setCurrencies] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
@@ -321,24 +321,6 @@ export default function CreateStorePage() {
                         className="w-full px-5 h-14 rounded-2xl border-2 border-border bg-background text-base font-medium text-foreground focus:outline-none focus:ring-0 focus:border-primary transition-all shadow-sm" 
                         disabled={loading} 
                       />
-                    </div>
-                    
-                    <div className="space-y-2">
-                      <label className="text-[11px] font-bold text-muted-foreground  capitalize tracking-widest">Primary Currency</label>
-                      <select 
-                        value={currency} 
-                        onChange={e => setCurrency(e.target.value)}
-                        className="w-full px-5 h-14 rounded-2xl border-2 border-border bg-background text-base font-bold text-foreground focus:outline-none focus:ring-0 focus:border-primary transition-all shadow-sm" 
-                        disabled={loading}
-                      >
-                        {currencies.map(c => (
-                          <option key={c.currency_code} value={c.currency_code}>
-                            {c.currency_symbol} — {c.currency_name} ({c.currency_code})
-                          </option>
-                        ))}
-                        {currencies.length === 0 && <option value="KES">KSh — Kenya Shilling</option>}
-                      </select>
-                      <p className="text-xs font-medium text-muted-foreground mt-2 pl-2">All sales and reports will use this currency.</p>
                     </div>
                   </div>
                </div>

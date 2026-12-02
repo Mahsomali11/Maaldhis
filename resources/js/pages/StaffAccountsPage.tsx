@@ -706,6 +706,22 @@ export default function StaffAccountsPage() {
                       </>
                     )}
                   </select>
+                  <div className="mt-2 p-2.5 rounded-lg bg-muted/40 border border-border/60 text-[11px] text-muted-foreground flex items-center gap-2">
+                    <ShieldAlert size={13} className="text-primary shrink-0" />
+                    <span>
+                      Assigned Role: <strong className="text-foreground capitalize">{role.replace(/_/g, ' ')}</strong>
+                      {' — '}
+                      {role === 'admin' || role === 'clinic_admin' || role === 'pharmacy_manager'
+                        ? 'Full store operations, staff management, and reporting access.'
+                        : role === 'hr_manager' || role === 'hrm_officer'
+                          ? 'Restricted strictly to HRM, Attendance, Employees, Shifts & Leaves.'
+                          : role === 'dentist' || role === 'doctor'
+                            ? 'Clinical charting, patient care, prescriptions, and treatment billing.'
+                            : role === 'pharmacist'
+                              ? 'Full dispensing POS, prescriptions, and drug catalog management.'
+                              : 'Scoped operational access for assigned store workflows only.'}
+                    </span>
+                  </div>
                 </div>
               </div>
               

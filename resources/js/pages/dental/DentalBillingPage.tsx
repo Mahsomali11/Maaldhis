@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { router } from '@inertiajs/react';
 import PageHeader from '@/components/PageHeader';
+import { PrintableDentalInvoiceModal, PrintableDentalRxModal } from '@/components/dental/DentalPrintModals';
 import { useApp } from '@/context/AppContext';
 import { api as apiClient } from '@/api';
 import type { DentalTreatment, Patient, Item, TreatmentLineItem } from '@/types';
@@ -97,6 +98,7 @@ export default function DentalBillingPage() {
   const [showModal, setShowModal] = useState(false);
   const [showCollectModal, setShowCollectModal] = useState<DentalTreatment | null>(null);
   const [showPrintModal, setShowPrintModal] = useState<DentalTreatment | null>(null);
+  const [showRxModal, setShowRxModal] = useState<DentalTreatment | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Collect balance state
@@ -112,13 +114,17 @@ export default function DentalBillingPage() {
     procedure_name: '',
     category: PROCEDURE_CATEGORIES[0],
     doctor_name: user?.full_name || 'Dr. On Duty',
+    cdt_codes: '',
     diagnosis: '',
+    icd_codes: '',
     prescription: '',
     discount: '0',
     paid_amount: '0',
     payment_method: 'Cash',
     payment_account_id: '',
     notes: '',
+    consent_signed: false,
+    consent_notes: '',
   });
 
   // Dual-Catalog Line Items State
@@ -312,13 +318,17 @@ export default function DentalBillingPage() {
       procedure_name: '',
       category: PROCEDURE_CATEGORIES[0],
       doctor_name: user?.full_name || 'Dr. On Duty',
+      cdt_codes: '',
       diagnosis: '',
+      icd_codes: '',
       prescription: '',
       discount: '0',
       paid_amount: '0',
       payment_method: 'Cash',
       payment_account_id: initialAccId,
       notes: '',
+      consent_signed: false,
+      consent_notes: '',
     });
 
     // Populate initial row with first catalog service if available
@@ -473,8 +483,6 @@ export default function DentalBillingPage() {
     }
 
     setSaving(true);
-    const invoiceNo = `DEN-${new Date().getFullYear()}-${String(treatments.length + 1).padStart(4, '0')}`;
-    const paymentStatus = balanceNum === 0 ? 'paid' : paidNum > 0 ? 'partial' : 'unpaid';
 
     // Build procedure summary and tooth numbers
     const serviceLines = lineItems.filter(l => l.type === 'service');
@@ -491,101 +499,61 @@ export default function DentalBillingPage() {
       .join(', ');
 
     const selectedAccountId = form.payment_account_id || getMatchingAccountId(form.payment_method, paymentAccounts) || null;
+    const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+    const idempotencyKey = `den_${currentStore.id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
     const payload = {
       store_id: currentStore.id,
       patient_id: form.patient_id || null,
       patient_name: form.patient_name.trim(),
-      invoice_no: invoiceNo,
       tooth_numbers: allToothNumbers || form.tooth_numbers.trim() || null,
       procedure_name: procedureSummary || 'Dental Treatment',
       category: primaryCategory,
+      cdt_codes: form.cdt_codes.trim() || null,
       diagnosis: form.diagnosis.trim() || null,
+      icd_codes: form.icd_codes.trim() || null,
       prescription: form.prescription.trim() || null,
       doctor_name: form.doctor_name.trim() || null,
       cost: grossTotal,
       discount: discountNum,
       total_amount: netTotal,
       paid_amount: paidNum,
-      balance_amount: balanceNum,
-      payment_status: paymentStatus,
       payment_method: form.payment_method,
       payment_account_id: selectedAccountId,
-      status: 'completed',
       items_detail: lineItems,
       notes: form.notes.trim() || null,
-      performed_at: new Date().toISOString().replace('T', ' ').substring(0, 19),
-      created_by: user?.id || null,
+      idempotency_key: idempotencyKey,
+      consent_signed: Boolean(form.consent_signed),
+      consent_notes: form.consent_notes.trim() || null,
     };
 
-    const { data: createdTreatment, error } = await apiClient
-      .from('treatments')
-      .insert(payload as any)
-      .select()
-      .single();
-
-    if (error) {
-      toast.error('Failed to create dental invoice: ' + (error.message || ''));
-      setSaving(false);
-      return;
-    }
-
-    // Stock Decrement strictly for physical Dental Items (Services NEVER decrement stock)
-    const physicalItemsToDecrement = lineItems.filter(l => l.type === 'product' && l.item_id);
-    if (physicalItemsToDecrement.length > 0) {
-      try {
-        await Promise.all(
-          physicalItemsToDecrement.map(async (l) => {
-            const prd = catalogProducts.find(p => p.id === l.item_id);
-            if (prd) {
-              const currentStock = Number(prd.stock_quantity ?? prd.quantity ?? 0);
-              const nextQty = Math.max(0, currentStock - Number(l.quantity || 1));
-              // Decrement from dental_items
-              await apiClient
-                .from('dental_items')
-                .update({ stock_quantity: nextQty } as any)
-                .eq('id', l.item_id);
-              // Also update items table if item originated there
-              await apiClient
-                .from('items')
-                .update({ quantity: nextQty } as any)
-                .eq('id', l.item_id);
-            }
-          })
-        );
-      } catch (stockErr) {
-        console.error('Failed to update stock quantity:', stockErr);
+    try {
+      const res = await fetch('/api/dental/treatments/checkout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...(csrfToken ? { 'X-CSRF-TOKEN': csrfToken } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+      const createdTreatment = await res.json();
+      if (!res.ok) {
+        toast.error('Failed to create dental invoice: ' + (createdTreatment?.error || createdTreatment?.message || ''));
+        setSaving(false);
+        return;
       }
-    }
 
-    // Record payment in payments table for Cash Flow & Payment Accounts (Ledger)
-    if (paidNum > 0) {
-      try {
-        const paymentPayload = {
-          store_id: currentStore.id,
-          amount: paidNum,
-          method: form.payment_method.toLowerCase(),
-          payment_account_id: selectedAccountId,
-          payment_type: 'dental_invoice',
-          direction: 'in',
-          reference: invoiceNo,
-          created_by: user?.id,
-        };
-        const { error: pErr } = await apiClient.from('payments').insert(paymentPayload as any);
-        if (pErr) {
-          console.error('Failed to log payment to ledger:', pErr);
-        }
-      } catch (pe) {
-        console.error('Failed to insert dental payment record:', pe);
+      toast.success(`Dental invoice ${createdTreatment.invoice_no} generated successfully!`);
+      setShowModal(false);
+      loadData();
+      refreshData().catch(console.warn);
+      if (createdTreatment) {
+        setShowPrintModal(createdTreatment as DentalTreatment);
       }
-    }
-
-    toast.success(`Dental invoice ${invoiceNo} generated successfully!`);
-    setShowModal(false);
-    loadData();
-    refreshData().catch(console.warn);
-    if (createdTreatment) {
-      setShowPrintModal(createdTreatment as DentalTreatment);
+    } catch (err: any) {
+      toast.error('Failed to create dental invoice: ' + (err?.message || 'Network error'));
     }
     setSaving(false);
   };
@@ -605,48 +573,36 @@ export default function DentalBillingPage() {
     }
 
     setSaving(true);
-    const newPaid = showCollectModal.paid_amount + addPaid;
-    const newBalance = Math.max(0, showCollectModal.total_amount - newPaid);
-    const newStatus = newBalance === 0 ? 'paid' : 'partial';
-
     const selectedAccId = collectAccountId || showCollectModal.payment_account_id || getMatchingAccountId(collectMethod, paymentAccounts) || null;
+    const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
 
-    const { error } = await apiClient
-      .from('treatments')
-      .update({
-        paid_amount: newPaid,
-        balance_amount: newBalance,
-        payment_status: newStatus,
-        payment_account_id: selectedAccId,
-      } as any)
-      .eq('id', showCollectModal.id);
-
-    if (error) {
-      toast.error('Failed to update balance');
-    } else {
-      // Record payment into payments table
-      try {
-        const paymentPayload = {
-          store_id: currentStore.id,
+    try {
+      const res = await fetch(`/api/dental/treatments/${showCollectModal.id}/collect`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...(csrfToken ? { 'X-CSRF-TOKEN': csrfToken } : {}),
+        },
+        body: JSON.stringify({
           amount: addPaid,
-          method: collectMethod.toLowerCase(),
+          payment_method: collectMethod,
           payment_account_id: selectedAccId,
-          payment_type: 'dental_invoice',
-          direction: 'in',
-          reference: showCollectModal.invoice_no,
-          created_by: user?.id,
-        };
-        const { error: pErr } = await apiClient.from('payments').insert(paymentPayload as any);
-        if (pErr) console.error('Failed to log collect balance payment:', pErr);
-      } catch (pe) {
-        console.error('Failed to insert balance payment:', pe);
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data?.error || 'Failed to update balance');
+      } else {
+        toast.success(`Payment of ${formatCurrency(addPaid)} recorded`);
+        setShowCollectModal(null);
+        setCollectAmount('');
+        loadData();
+        refreshData().catch(console.warn);
       }
-
-      toast.success(`Payment of ${formatCurrency(addPaid)} recorded`);
-      setShowCollectModal(null);
-      setCollectAmount('');
-      loadData();
-      refreshData().catch(console.warn);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to update balance');
     }
     setSaving(false);
   };
@@ -1266,6 +1222,42 @@ export default function DentalBillingPage() {
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-center">
+                <div>
+                  <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-1">
+                    CDT Code(s)
+                  </label>
+                  <input
+                    type="text"
+                    value={form.cdt_codes}
+                    onChange={e => setForm({ ...form, cdt_codes: e.target.value })}
+                    placeholder="e.g. D0150, D2391"
+                    className="w-full px-3 h-9 rounded-lg border border-input bg-background text-xs font-mono text-foreground"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-1">
+                    ICD-10 Code(s)
+                  </label>
+                  <input
+                    type="text"
+                    value={form.icd_codes}
+                    onChange={e => setForm({ ...form, icd_codes: e.target.value })}
+                    placeholder="e.g. K02.9, K04.0"
+                    className="w-full px-3 h-9 rounded-lg border border-input bg-background text-xs font-mono text-foreground"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs font-semibold text-foreground pt-4 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.consent_signed}
+                    onChange={e => setForm({ ...form, consent_signed: e.target.checked })}
+                    className="rounded border-input"
+                  />
+                  <span>Patient Informed Consent Signed</span>
+                </label>
+              </div>
+
               {/* Pricing, Discount & Payment Settlement Section */}
               <div className="bg-muted/30 p-4 rounded-xl border border-border space-y-4">
                 <span className="text-xs font-bold text-foreground uppercase tracking-wider block">
@@ -1473,204 +1465,28 @@ export default function DentalBillingPage() {
         </div>
       )}
 
-      {/* Printable Dental Treatment Invoice Modal with Itemized Breakdown */}
+      {/* Printable Dental Treatment Invoice & Rx Modals */}
       {showPrintModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowPrintModal(null)}>
-          <div className="bg-white text-black rounded-2xl max-w-2xl w-full p-8 shadow-2xl space-y-6 max-h-[92vh] overflow-y-auto print:p-0 print:shadow-none" onClick={e => e.stopPropagation()}>
-            {/* Header */}
-            <div className="flex items-start justify-between border-b pb-4">
-              <div>
-                <h1 className="text-2xl font-black text-gray-900 uppercase tracking-tight">
-                  {currentStore?.store_name || 'Dental Clinic'}
-                </h1>
-                <p className="text-xs text-gray-600 mt-0.5">{currentStore?.location || 'Dental Care & Surgery Center'}</p>
-                <p className="text-xs text-gray-600">Phone: {currentStore?.phone || '—'}</p>
-              </div>
-              <div className="text-right">
-                <span className="text-xs font-bold text-cyan-600 uppercase tracking-widest block">DENTAL INVOICE</span>
-                <span className="text-sm font-mono font-bold text-gray-800">{showPrintModal.invoice_no}</span>
-                <span className="text-xs text-gray-500 block mt-1">
-                  {String(showPrintModal.performed_at || showPrintModal.created_at).split('T')[0].split(' ')[0]}
-                </span>
-              </div>
-            </div>
+        <PrintableDentalInvoiceModal
+          store={currentStore}
+          patient={patients.find(p => p.id === showPrintModal.patient_id) || null}
+          treatment={showPrintModal}
+          onClose={() => setShowPrintModal(null)}
+          formatCurrency={formatCurrency}
+          onOpenRxPrint={(tr) => {
+            setShowPrintModal(null);
+            setShowRxModal(tr);
+          }}
+        />
+      )}
 
-            {/* Patient & Doctor Details */}
-            <div className="grid grid-cols-2 gap-4 text-xs bg-gray-50 p-4 rounded-xl border border-gray-200">
-              <div>
-                <span className="font-bold text-gray-500 uppercase tracking-wider block">Patient Information</span>
-                <span className="text-sm font-bold text-gray-900 block mt-0.5">{showPrintModal.patient_name}</span>
-              </div>
-              <div className="text-right">
-                <span className="font-bold text-gray-500 uppercase tracking-wider block">Attending Dentist</span>
-                <span className="text-sm font-bold text-gray-900 block mt-0.5">{showPrintModal.doctor_name || 'Dr. On Duty'}</span>
-              </div>
-            </div>
-
-            {/* Itemized Procedures & Supplies Table */}
-            {(() => {
-              const lines = parseItemsDetail(showPrintModal.items_detail);
-              const hasLineItems = lines.length > 0;
-              const svcSubtotal = lines.filter(l => l.type === 'service').reduce((s, l) => s + (Number(l.total) || 0), 0);
-              const prdSubtotal = lines.filter(l => l.type === 'product').reduce((s, l) => s + (Number(l.total) || 0), 0);
-
-              return (
-                <div className="space-y-4">
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="border-b-2 border-gray-900">
-                        <th className="py-2 font-bold uppercase">Description & Details</th>
-                        <th className="py-2 font-bold uppercase text-center">Type</th>
-                        <th className="py-2 font-bold uppercase text-center">Tooth #</th>
-                        <th className="py-2 font-bold uppercase text-center">Qty</th>
-                        <th className="py-2 font-bold uppercase text-right">Unit Price</th>
-                        <th className="py-2 font-bold uppercase text-right">Total</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-200">
-                      {hasLineItems ? (
-                        lines.map((line, idx) => (
-                          <tr key={line.id || idx}>
-                            <td className="py-2.5 font-semibold text-gray-900">
-                              <div>{line.name}</div>
-                              {line.category && <div className="text-[10px] text-gray-500">{line.category}</div>}
-                            </td>
-                            <td className="py-2.5 text-center">
-                              <span
-                                className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider ${
-                                  line.type === 'service'
-                                    ? 'bg-cyan-100 text-cyan-800'
-                                    : 'bg-emerald-100 text-emerald-800'
-                                }`}
-                              >
-                                {line.type === 'service' ? 'Procedure' : 'Item'}
-                              </span>
-                            </td>
-                            <td className="py-2.5 text-center font-mono font-bold text-gray-700">
-                              {line.tooth_number || '—'}
-                            </td>
-                            <td className="py-2.5 text-center font-bold text-gray-800">
-                              {line.quantity}
-                            </td>
-                            <td className="py-2.5 text-right text-gray-700">
-                              {formatCurrency(line.unit_price)}
-                            </td>
-                            <td className="py-2.5 text-right font-bold text-gray-900">
-                              {formatCurrency(line.total)}
-                            </td>
-                          </tr>
-                        ))
-                      ) : (
-                        <tr>
-                          <td className="py-3 font-semibold text-gray-900" colSpan={2}>
-                            <div>{showPrintModal.procedure_name}</div>
-                            <div className="text-[11px] text-gray-500">{showPrintModal.category}</div>
-                          </td>
-                          <td className="py-3 text-center font-mono font-bold text-gray-800">
-                            {showPrintModal.tooth_numbers || '—'}
-                          </td>
-                          <td className="py-3 text-center font-bold text-gray-800">1</td>
-                          <td className="py-3 text-right text-gray-700">{formatCurrency(showPrintModal.cost)}</td>
-                          <td className="py-3 text-right font-bold text-gray-900">{formatCurrency(showPrintModal.cost)}</td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-
-                  {/* Financial Summary */}
-                  <div className="flex justify-end text-xs">
-                    <div className="w-64 space-y-1.5 border-t-2 border-gray-900 pt-2">
-                      {hasLineItems && svcSubtotal > 0 && prdSubtotal > 0 && (
-                        <>
-                          <div className="flex justify-between text-gray-600">
-                            <span>Services Subtotal:</span>
-                            <span>{formatCurrency(svcSubtotal)}</span>
-                          </div>
-                          <div className="flex justify-between text-gray-600">
-                            <span>Supplies Subtotal:</span>
-                            <span>{formatCurrency(prdSubtotal)}</span>
-                          </div>
-                        </>
-                      )}
-                      <div className="flex justify-between text-gray-600">
-                        <span>Gross Subtotal:</span>
-                        <span>{formatCurrency(showPrintModal.cost)}</span>
-                      </div>
-                      {showPrintModal.discount > 0 && (
-                        <div className="flex justify-between text-gray-600">
-                          <span>Discount:</span>
-                          <span>-{formatCurrency(showPrintModal.discount)}</span>
-                        </div>
-                      )}
-                      <div className="flex justify-between font-bold text-sm text-gray-900 border-t pt-1">
-                        <span>Grand Total:</span>
-                        <span>{formatCurrency(showPrintModal.total_amount)}</span>
-                      </div>
-                      <div className="flex justify-between font-bold text-emerald-600">
-                        <span>Paid ({showPrintModal.payment_method || 'Cash'}):</span>
-                        <span>{formatCurrency(showPrintModal.paid_amount)}</span>
-                      </div>
-                      {showPrintModal.balance_amount > 0 && (
-                        <div className="flex justify-between font-bold text-amber-600 border-t pt-1">
-                          <span>Balance Due:</span>
-                          <span>{formatCurrency(showPrintModal.balance_amount)}</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
-
-            {/* Diagnosis and Prescription */}
-            {(showPrintModal.diagnosis || showPrintModal.prescription) && (
-              <div className="space-y-3 pt-2">
-                {showPrintModal.diagnosis && (
-                  <div className="border border-gray-200 p-3 rounded-xl bg-gray-50 text-xs">
-                    <span className="font-bold text-gray-700 uppercase tracking-wider block mb-1">Diagnosis & Findings</span>
-                    <p className="text-gray-800 italic">{showPrintModal.diagnosis}</p>
-                  </div>
-                )}
-                {showPrintModal.prescription && (
-                  <div className="border border-gray-300 p-3.5 rounded-xl bg-gray-50 text-xs">
-                    <span className="font-bold text-cyan-800 uppercase tracking-wider block mb-1 font-mono">Rx / Dental Prescription</span>
-                    <p className="font-mono text-gray-800 whitespace-pre-wrap">{showPrintModal.prescription}</p>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Footer & Signature */}
-            <div className="pt-6 border-t flex justify-between items-end text-xs text-gray-500">
-              <div>
-                <p className="font-medium italic">Thank you for visiting {currentStore?.store_name || 'our dental clinic'}!</p>
-                <p className="text-[10px] text-gray-400 mt-0.5">Wishing you a healthy, bright smile.</p>
-              </div>
-              <div className="text-right">
-                <div className="border-b border-gray-400 w-36 mb-1"></div>
-                <span className="text-[10px] uppercase font-bold text-gray-500">Authorized Signature</span>
-              </div>
-            </div>
-
-            {/* Action Buttons (Hidden when printed) */}
-            <div className="flex justify-end gap-3 pt-4 border-t print:hidden">
-              <button
-                type="button"
-                onClick={() => setShowPrintModal(null)}
-                className="px-4 py-2 rounded-lg bg-gray-100 text-gray-700 text-xs font-bold hover:bg-gray-200"
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="px-5 py-2 rounded-lg bg-cyan-600 text-white text-xs font-bold flex items-center gap-1.5 hover:bg-cyan-700 shadow-sm"
-              >
-                <Printer size={14} /> Print Invoice
-              </button>
-            </div>
-          </div>
-        </div>
+      {showRxModal && (
+        <PrintableDentalRxModal
+          store={currentStore}
+          patient={patients.find(p => p.id === showRxModal.patient_id) || null}
+          treatment={showRxModal}
+          onClose={() => setShowRxModal(null)}
+        />
       )}
     </div>
   );

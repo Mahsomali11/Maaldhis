@@ -9,7 +9,9 @@ export default function CustomersPage() {
   const [search, setSearch] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [form, setForm] = useState({ name: '', phone: '', address: '' });
+  const [form, setForm] = useState<{ name: string; phone: string; address: string; customer_type: 'retail' | 'wholesale'; credit_limit: string }>({
+    name: '', phone: '', address: '', customer_type: 'retail', credit_limit: ''
+  });
 
   const storeCustomers = customers.filter(c => c.store_id === currentStore?.id);
   const filtered = storeCustomers.filter(c => 
@@ -19,14 +21,27 @@ export default function CustomersPage() {
 
   const openEdit = (c: typeof customers[0]) => {
     setEditingId(c.id);
-    setForm({ name: c.name, phone: c.phone, address: c.address || '' });
+    setForm({
+      name: c.name,
+      phone: c.phone,
+      address: c.address || '',
+      customer_type: (c.customer_type === 'wholesale' ? 'wholesale' : 'retail'),
+      credit_limit: c.credit_limit !== null && c.credit_limit !== undefined ? String(c.credit_limit) : '',
+    });
     setShowForm(true);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedCreditLimit = form.credit_limit.trim() !== '' ? Math.max(0, Number(form.credit_limit) || 0) : null;
     if (editingId) {
-      await updateCustomer(editingId, { name: form.name, phone: form.phone, address: form.address });
+      await updateCustomer(editingId, {
+        name: form.name,
+        phone: form.phone,
+        address: form.address,
+        customer_type: form.customer_type,
+        credit_limit: parsedCreditLimit,
+      });
       toast.success('Customer updated');
       setEditingId(null);
     } else {
@@ -36,10 +51,12 @@ export default function CustomersPage() {
         name: form.name,
         phone: form.phone,
         address: form.address,
+        customer_type: form.customer_type,
+        credit_limit: parsedCreditLimit,
       });
       toast.success('Customer added');
     }
-    setForm({ name: '', phone: '', address: '' });
+    setForm({ name: '', phone: '', address: '', customer_type: 'retail', credit_limit: '' });
     setShowForm(false);
   };
 
@@ -56,7 +73,7 @@ export default function CustomersPage() {
         title="Customers" 
         rightAction={
           <button 
-            onClick={() => { setEditingId(null); setForm({ name: '', phone: '', address: '' }); setShowForm(true); }}
+            onClick={() => { setEditingId(null); setForm({ name: '', phone: '', address: '', customer_type: 'retail', credit_limit: '' }); setShowForm(true); }}
             className="flex items-center gap-2 px-5 py-2.5 bg-primary text-primary-foreground rounded-xl text-sm font-bold hover:bg-primary/90 transition-all shadow-sm"
           >
             <Plus size={18} />
@@ -94,7 +111,7 @@ export default function CustomersPage() {
             </p>
             {!search && (
               <button 
-                onClick={() => { setEditingId(null); setForm({ name: '', phone: '', address: '' }); setShowForm(true); }}
+                onClick={() => { setEditingId(null); setForm({ name: '', phone: '', address: '', customer_type: 'retail', credit_limit: '' }); setShowForm(true); }}
                 className="mt-6 px-6 py-2.5 bg-primary text-primary-foreground rounded-xl text-sm font-bold shadow-sm"
               >
                 Add Customer
@@ -125,6 +142,13 @@ export default function CustomersPage() {
                             {c.name.charAt(0).toUpperCase()}
                           </div>
                           <span className="text-sm font-bold text-foreground">{c.name}</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                            c.customer_type === 'wholesale'
+                              ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400'
+                              : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                          }`}>
+                            {c.customer_type === 'wholesale' ? 'Wholesale' : 'Retail'}
+                          </span>
                         </div>
                       </td>
                       <td className="px-6 py-4 text-sm font-medium text-muted-foreground">{c.phone || '—'}</td>
@@ -221,6 +245,39 @@ export default function CustomersPage() {
                 />
               </div>
               
+              <div>
+                <label className="block text-xs font-bold text-muted-foreground  capitalize tracking-wider mb-2">Price Tier</label>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {(['retail', 'wholesale'] as const).map(tier => (
+                    <button
+                      key={tier}
+                      type="button"
+                      onClick={() => setForm(f => ({ ...f, customer_type: tier }))}
+                      className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-all capitalize ${
+                        form.customer_type === tier
+                          ? 'bg-primary text-primary-foreground border-primary shadow-sm'
+                          : 'bg-background text-muted-foreground border-input hover:text-foreground'
+                      }`}
+                    >
+                      {tier === 'wholesale' ? 'Wholesale Customer' : 'Retail Customer'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-muted-foreground  capitalize tracking-wider mb-2">Credit Limit (Optional)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={form.credit_limit}
+                  onChange={e => setForm(f => ({ ...f, credit_limit: e.target.value }))}
+                  placeholder="Leave blank for unlimited"
+                  className="w-full px-4 py-2 h-11 rounded-xl border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-sm transition-all"
+                />
+              </div>
+
               <div>
                 <label className="block text-xs font-bold text-muted-foreground  capitalize tracking-wider mb-2">Address</label>
                 <input 

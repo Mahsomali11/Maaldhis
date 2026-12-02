@@ -20,6 +20,7 @@ class Item extends Model
         'low_stock_threshold' => 'float',
         'allow_decimal_qty' => 'boolean',
         'is_active' => 'boolean',
+        'bulk_pricing_tiers' => 'array',
     ];
 
     public function subCategory()
