@@ -39,6 +39,7 @@ export default function SignupPage() {
     storeLocation: '',
     currency: '$',
     businessType: 'standard_retail' as string,
+    accepted_terms: false,
   });
 
   useEffect(() => {
@@ -100,6 +101,10 @@ export default function SignupPage() {
     }
     if (data.password !== data.confirmPassword) {
       setError('confirmPassword', 'Passwords do not match.');
+      valid = false;
+    }
+    if (!data.accepted_terms) {
+      setError('accepted_terms', 'You must accept the Terms and Conditions and Privacy Policy to continue.');
       valid = false;
     }
     return valid;
@@ -283,6 +288,11 @@ export default function SignupPage() {
     if (!validateStep3()) return;
 
     const cleanEmail = normalizeEmail(data.email);
+    if (!data.accepted_terms) {
+      setError('accepted_terms', 'You must accept the Terms and Conditions and Privacy Policy to create an account.');
+      setStep(1);
+      return;
+    }
     if (!verificationToken || verifiedEmail !== cleanEmail) {
       setError('email', 'Please verify your email address with the 6-digit code first.');
       setStep(1);
@@ -344,12 +354,13 @@ export default function SignupPage() {
           {step === 1 && (
             <form onSubmit={handleStep1Submit} className="animate-in fade-in slide-in-from-right-4 duration-300">
               <div className="space-y-5">
-                {(errors.email || errors.fullName || errors.password || errors.confirmPassword) && (
+                {(errors.email || errors.fullName || errors.password || errors.confirmPassword || errors.accepted_terms) && (
                   <div className="bg-destructive/10 border border-destructive/20 text-destructive text-sm p-3 rounded-md space-y-1">
                     {errors.fullName && <p>{errors.fullName}</p>}
                     {errors.email && <p>{errors.email}</p>}
                     {errors.password && <p>{errors.password}</p>}
                     {errors.confirmPassword && <p>{errors.confirmPassword}</p>}
+                    {errors.accepted_terms && <p>{errors.accepted_terms}</p>}
                   </div>
                 )}
 
@@ -409,10 +420,40 @@ export default function SignupPage() {
                   </div>
                 </div>
 
+                <label className="flex items-start gap-2.5 text-xs text-muted-foreground cursor-pointer select-none pt-1">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(data.accepted_terms)}
+                    onChange={(e) => setData('accepted_terms', e.target.checked)}
+                    className="mt-0.5 rounded border-input text-primary focus:ring-primary"
+                  />
+                  <span className="leading-relaxed">
+                    I agree to the{' '}
+                    <a
+                      href="/terms-and-conditions"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-primary font-semibold hover:underline"
+                    >
+                      Terms and Conditions
+                    </a>{' '}
+                    and{' '}
+                    <a
+                      href="/privacy-policy"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-primary font-semibold hover:underline"
+                    >
+                      Privacy Policy
+                    </a>
+                    .
+                  </span>
+                </label>
+
                 <button
                   type="submit"
                   disabled={sendingOtp}
-                  className="w-full h-11 flex items-center justify-center gap-2 rounded-md bg-primary text-primary-foreground text-sm font-bold shadow-sm hover:opacity-90 transition-opacity disabled:opacity-50 mt-6 capitalize"
+                  className="w-full h-11 flex items-center justify-center gap-2 rounded-md bg-primary text-primary-foreground text-sm font-bold shadow-sm hover:opacity-90 transition-opacity disabled:opacity-50 mt-4 capitalize"
                 >
                   {sendingOtp ? 'Sending Code...' : (
                     <>Continue <ArrowRight size={16} /></>

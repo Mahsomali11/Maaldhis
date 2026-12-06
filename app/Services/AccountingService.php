@@ -59,6 +59,9 @@ class AccountingService
         if ($raw === 'pharmacy' || (!empty($store->has_pharmacy_module) && $raw !== 'dental')) {
             return 'pharmacy';
         }
+        if (str_contains($raw, 'restaurant')) {
+            return 'restaurant';
+        }
         return 'retail';
     }
 
@@ -69,23 +72,27 @@ class AccountingService
         $inventoryName = match ($model) {
             'pharmacy' => 'Medical & Drug Inventory',
             'dental' => 'Dental Supplies Inventory',
+            'restaurant' => 'Kitchen & Beverage Inventory',
             default => 'Merchandise Inventory',
         };
 
         $primaryRevName = match ($model) {
             'pharmacy' => 'Dispensary Sales Revenue',
             'dental' => 'Clinical & Procedure Revenue',
+            'restaurant' => 'Restaurant & Dining Revenue',
             default => 'Sales Revenue',
         };
 
         $secondaryRevName = match ($model) {
             'dental' => 'Dental Supplies Sales',
+            'restaurant' => 'Takeaway & Delivery Revenue',
             default => 'Service Revenue',
         };
 
         $cogsName = match ($model) {
             'pharmacy' => 'Cost of Dispensed Medicines',
             'dental' => 'Cost of Dental Supplies Used',
+            'restaurant' => 'Cost of Food & Beverage Sold',
             default => 'Cost of Goods Sold',
         };
 
@@ -1943,6 +1950,153 @@ class AccountingService
             'memo' => $memo,
             'created_by' => $userId,
         ], $lines);
+    }
+
+    /**
+     * Post IFRS/GAAP double-entry journal for a paid/settled Restaurant Order.
+     */
+    public function postRestaurantOrderJournal(\App\Models\RestaurantOrder $order, ?string $userId = null): ?JournalEntry
+    {
+        $total = round(max(0.0, (float) ($order->total ?? 0)), 2);
+        if ($total < 0.005) {
+            return null;
+        }
+
+        $storeId = (string) $order->store_id;
+        $this->ensureStoreCoaSeeded($storeId);
+
+        $paid = min($total, round(max(0.0, (float) ($order->paid_amount ?? 0)), 2));
+        $ar = round(max(0.0, $total - $paid), 2);
+        $tax = round(max(0.0, (float) ($order->tax ?? 0)), 2);
+        $revenue = round(max(0.0, $total - $tax), 2);
+
+        $lines = [];
+        if ($paid >= 0.005) {
+            $cashAcc = $this->resolveCashOrPaymentCoaAccount(
+                $storeId,
+                $order->payment_account_id ? (string) $order->payment_account_id : null,
+                (string) ($order->payment_method ?? 'cash')
+            );
+            $lines[] = [
+                'account_id' => $cashAcc->id,
+                'debit' => $paid,
+                'credit' => 0,
+                'description' => "Restaurant payment ({$order->order_number})",
+            ];
+        }
+        if ($ar >= 0.005) {
+            $arAcc = $this->getCoaAccountByCode($storeId, self::CODE_ACCOUNTS_RECEIVABLE);
+            $lines[] = [
+                'account_id' => $arAcc->id,
+                'debit' => $ar,
+                'credit' => 0,
+                'description' => "Restaurant receivable ({$order->order_number})",
+            ];
+        }
+
+        if ($revenue >= 0.005) {
+            $revAcc = $this->getCoaAccountByCode($storeId, self::CODE_PRIMARY_REVENUE);
+            $lines[] = [
+                'account_id' => $revAcc->id,
+                'debit' => 0,
+                'credit' => $revenue,
+                'description' => "Restaurant sales ({$order->order_number})",
+            ];
+        }
+        if ($tax >= 0.005) {
+            $taxAcc = $this->getCoaAccountByCode($storeId, self::CODE_TAX_PAYABLE);
+            $lines[] = [
+                'account_id' => $taxAcc->id,
+                'debit' => 0,
+                'credit' => $tax,
+                'description' => "Restaurant tax ({$order->order_number})",
+            ];
+        }
+
+        $entry = $this->postJournalEntry($storeId, [
+            'entry_date' => $order->paid_at ?? $order->created_at ?? now(),
+            'reference_type' => 'restaurant_order',
+            'reference_id' => (string) $order->id,
+            'event_key' => 'restaurant_order_paid',
+            'memo' => "Restaurant Order {$order->order_number} ({$order->order_type})",
+            'created_by' => $userId ?? ($order->created_by ? (string) $order->created_by : null),
+        ], $lines);
+
+        $order->loadMissing('items');
+        $totalCogs = 0.0;
+        foreach ($order->items as $it) {
+            if ($it->status !== 'Voided') {
+                $totalCogs += round((float) $it->quantity * (float) $it->unit_cost, 2);
+            }
+        }
+        $totalCogs = round($totalCogs, 2);
+
+        if ($totalCogs >= 0.005) {
+            $cogsAcc = $this->getCoaAccountByCode($storeId, self::CODE_COGS);
+            $invAcc = $this->getCoaAccountByCode($storeId, self::CODE_INVENTORY);
+            $this->postJournalEntry($storeId, [
+                'entry_date' => $order->paid_at ?? $order->created_at ?? now(),
+                'reference_type' => 'restaurant_order',
+                'reference_id' => (string) $order->id,
+                'event_key' => 'restaurant_order_cogs',
+                'memo' => "COGS for Order {$order->order_number}",
+                'created_by' => $userId ?? ($order->created_by ? (string) $order->created_by : null),
+            ], [
+                [
+                    'account_id' => $cogsAcc->id,
+                    'debit' => $totalCogs,
+                    'credit' => 0,
+                    'description' => "Food & beverage COGS ({$order->order_number})",
+                ],
+                [
+                    'account_id' => $invAcc->id,
+                    'debit' => 0,
+                    'credit' => $totalCogs,
+                    'description' => "Inventory consumed ({$order->order_number})",
+                ],
+            ]);
+        }
+
+        return $entry;
+    }
+
+    /**
+     * Post double-entry journal for Restaurant Food/Ingredient Wastage.
+     */
+    public function postRestaurantWastageJournal(\App\Models\RestaurantWastageLog $log, ?string $userId = null): ?JournalEntry
+    {
+        $loss = round(max(0.0, (float) ($log->total_loss ?? 0)), 2);
+        if ($loss < 0.005) {
+            return null;
+        }
+
+        $storeId = (string) $log->store_id;
+        $this->ensureStoreCoaSeeded($storeId);
+
+        $expAcc = $this->getCoaAccountByCode($storeId, self::CODE_OPEX_SUPPLIES);
+        $invAcc = $this->getCoaAccountByCode($storeId, self::CODE_INVENTORY);
+
+        return $this->postJournalEntry($storeId, [
+            'entry_date' => $log->logged_at ?? $log->created_at ?? now(),
+            'reference_type' => 'restaurant_wastage',
+            'reference_id' => (string) $log->id,
+            'event_key' => 'restaurant_wastage_logged',
+            'memo' => "Wastage ({$log->reason}): {$log->item_name}",
+            'created_by' => $userId ?? ($log->created_by ? (string) $log->created_by : null),
+        ], [
+            [
+                'account_id' => $expAcc->id,
+                'debit' => $loss,
+                'credit' => 0,
+                'description' => "Wastage loss ({$log->reason}) - {$log->item_name}",
+            ],
+            [
+                'account_id' => $invAcc->id,
+                'debit' => 0,
+                'credit' => $loss,
+                'description' => "Inventory write-off for {$log->item_name}",
+            ],
+        ]);
     }
 }
 

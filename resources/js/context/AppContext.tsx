@@ -210,8 +210,7 @@ function getInitialInertiaContext(): {
     const user = parsed?.props?.auth?.user;
     if (!user || !user.id) {
       const isOfflineMode = typeof navigator !== 'undefined' && !navigator.onLine;
-      const isOfflineFallback = Boolean(parsed?.props?.isOfflineFallback);
-      if ((isOfflineMode || isOfflineFallback) && typeof localStorage !== 'undefined') {
+      if (isOfflineMode && typeof localStorage !== 'undefined') {
         try {
           const cachedUserStr = localStorage.getItem('cached_auth_user');
           const cachedStoresStr = localStorage.getItem('cached_stores');

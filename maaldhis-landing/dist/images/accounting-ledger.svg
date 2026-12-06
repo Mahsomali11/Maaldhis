@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 180" fill="none">
+  <rect width="560" height="180" rx="16" fill="#F6F1E7"/>
+  <rect x="20" y="20" width="520" height="140" rx="12" fill="#FFFFFF" stroke="#DCE4DE"/>
+  <!-- Balance Scale Icon Left -->
+  <circle cx="88" cy="90" r="42" fill="#173C35"/>
+  <path d="M88 60V120M68 74H108M66 102L74 74L82 102H66ZM94 102L102 74L110 102H94Z" stroke="#BEA270" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Debit / Credit Balanced Bars -->
+  <rect x="154" y="42" width="170" height="38" rx="8" fill="#F6F1E7" stroke="#DCE4DE"/>
+  <rect x="168" y="57" width="88" height="8" rx="4" fill="#173C35"/>
+  <rect x="342" y="42" width="170" height="38" rx="8" fill="#F6F1E7" stroke="#DCE4DE"/>
+  <rect x="356" y="57" width="88" height="8" rx="4" fill="#BEA270"/>
+  <rect x="154" y="96" width="358" height="40" rx="10" fill="#173C35"/>
+  <rect x="174" y="112" width="140" height="8" rx="4" fill="#F6F1E7"/>
+  <rect x="434" y="106" width="60" height="20" rx="10" fill="#BEA270"/>
+</svg>
+

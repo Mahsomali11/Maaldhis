@@ -61,6 +61,11 @@ Route::middleware('guest')->group(function () {
 });
 
 Route::get('/license-blocked', fn() => Inertia::render('LicenseBlockPage'));
+Route::get('/privacy-policy', fn() => Inertia::render('PrivacyPolicyPage'))->name('privacy-policy');
+Route::get('/terms-and-conditions', fn() => Inertia::render('TermsConditionsPage'))->name('terms-and-conditions');
+
+// Per-Restaurant Public Digital Menu (no auth, strictly isolated by store slug)
+Route::get('/menu/{slug}', [\App\Http\Controllers\RestaurantController::class, 'publicMenuShow'])->name('restaurant.public-menu');
 
 // Logout (works for both, clears session)
 Route::post('/logout', [\App\Http\Controllers\WebAuthController::class, 'logout'])->name('logout');
@@ -171,6 +176,16 @@ Route::middleware(['auth', 'block_admin', 'role:owner,admin,accountant,cashier,i
     Route::get('/pharmacy/batch-transfers', fn() => Inertia::render('pharmacy/BatchTransferPage'));
     Route::get('/pharmacy/write-offs', fn() => Inertia::render('pharmacy/WriteOffLogPage'));
     Route::get('/pharmacy/shift-close', fn() => Inertia::render('pharmacy/ShiftClosePage'));
+
+    // Full Restaurant Pro Module
+    Route::get('/restaurant', fn() => redirect('/restaurant/dashboard'));
+    Route::get('/restaurant/dashboard', fn() => Inertia::render('restaurant/RestaurantDashboardPage'));
+    Route::get('/restaurant/floor', fn() => Inertia::render('restaurant/RestaurantFloorPage'));
+    Route::get('/restaurant/pos', fn() => Inertia::render('restaurant/RestaurantPosPage'));
+    Route::get('/restaurant/kitchen', fn() => Inertia::render('restaurant/RestaurantKitchenPage'));
+    Route::get('/restaurant/menu', fn() => Inertia::render('restaurant/RestaurantMenuPage'));
+    Route::get('/restaurant/wastage', fn() => Inertia::render('restaurant/RestaurantWastagePage'));
+    Route::get('/restaurant/shift-close', fn() => Inertia::render('ShiftCloseZReportPage'));
     Route::get('/profile', fn() => Inertia::render('ProfilePage'));
     Route::get('/help', fn() => Inertia::render('HelpPage'));
     Route::get('/learning-center', fn() => Inertia::render('LearningCenterPage'));

@@ -60,6 +60,17 @@ class BusinessModel extends Model
             'sort_order' => 30,
         ],
         [
+            'slug' => 'restaurant',
+            'name' => 'Full Restaurant Pro',
+            'description' => 'Tables & zones, Dine-In/Takeaway/Delivery, KOT kitchen flow, modifiers, wastage & IFRS accounting',
+            'badge_color' => 'rose',
+            'default_landing_route' => '/restaurant/dashboard',
+            'has_pharmacy_module' => false,
+            'is_active' => true,
+            'is_system' => true,
+            'sort_order' => 35,
+        ],
+        [
             'slug' => 'pharmacy',
             'name' => 'Pharmacy & Dispensary',
             'description' => 'Brand/generic drug catalog, multi-unit packaging, FEFO batches & prescriptions',

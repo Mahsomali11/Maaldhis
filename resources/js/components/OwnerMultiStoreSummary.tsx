@@ -58,9 +58,11 @@ export default function OwnerMultiStoreSummary() {
         ? '/pharmacy/dashboard'
         : isDental
           ? '/dental/dashboard'
-          : targetStore.business_type === 'hrm'
-            ? '/hrm-dashboard'
-            : '/dashboard';
+          : targetStore.business_type === 'restaurant'
+            ? '/restaurant/dashboard'
+            : targetStore.business_type === 'hrm'
+              ? '/hrm-dashboard'
+              : '/dashboard';
 
       toast.success(`Switched to ${targetStore.store_name}`);
       router.visit(targetRoute);

@@ -1,0 +1,28 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: #F6F1E7;
+    color: #17241F;
+    font-family: 'Open Sans', system-ui, -apple-system, sans-serif;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: Georgia, 'Times New Roman', Times, serif;
+  }
+}
+
+.editorial-card {
+  background-color: #FFFFFF;
+  border: 1px solid #DCE4DE;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

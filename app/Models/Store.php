@@ -14,6 +14,7 @@ class Store extends Model
         'features_enabled' => 'array',
         'is_active' => 'boolean',
         'has_pharmacy_module' => 'boolean',
+        'public_menu_enabled' => 'boolean',
     ];
 
     protected static function booted()

@@ -83,9 +83,19 @@ const ROUTE_PAGE_MAP = {
     '/pharmacy/patients': 'pharmacy/PharmacyPatientsPage',
     '/pharmacy/doctors': 'pharmacy/PharmacyDoctorsPage',
     '/pharmacy/sales-report': 'SalesReportPage',
+    '/restaurant': 'restaurant/RestaurantDashboardPage',
+    '/restaurant/dashboard': 'restaurant/RestaurantDashboardPage',
+    '/restaurant/floor': 'restaurant/RestaurantFloorPage',
+    '/restaurant/pos': 'restaurant/RestaurantPosPage',
+    '/restaurant/kitchen': 'restaurant/RestaurantKitchenPage',
+    '/restaurant/menu': 'restaurant/RestaurantMenuPage',
+    '/restaurant/wastage': 'restaurant/RestaurantWastagePage',
+    '/restaurant/shift-close': 'ShiftCloseZReportPage',
     '/license-blocked': 'LicenseBlockPage',
     '/login': 'LoginPage',
     '/signup': 'SignupPage',
+    '/privacy-policy': 'PrivacyPolicyPage',
+    '/terms-and-conditions': 'TermsConditionsPage',
     '/reset-password': 'ResetPasswordPage',
     '/admin/dashboard': 'admin/AdminDashboardPage',
     '/admin/stores': 'admin/AdminStoresPage',
@@ -180,76 +190,10 @@ if (typeof window !== 'undefined') {
             });
         }
 
-        // 2. Online Inertia requests: execute standard nativeFetch directly without artificial timeouts
-        // Only if nativeFetch fails due to network disconnection, gracefully fallback to local offline render
+        // 2. Online Inertia requests: execute standard nativeFetch directly without artificial fallbacks.
+        // Never fall back to DashboardPage or cached demo/offline state on online errors or refreshes.
         if (isInertia) {
-            try {
-                return await nativeFetch(input, init);
-            } catch (err) {
-                const rawUrl = typeof input === 'string' ? input : (input instanceof Request ? input.url : '');
-                let pathname = '/';
-                try {
-                    pathname = new URL(rawUrl, window.location.origin).pathname;
-                } catch (_) {
-                    pathname = rawUrl;
-                }
-
-                const inertiaVersion = requestHeaders.get('x-inertia-version') || '';
-                let matchedComp = ROUTE_PAGE_MAP[pathname] || 'DashboardPage';
-                let extraProps = {};
-
-                if (pathname.startsWith('/dental/patients/') && pathname !== '/dental/patients') {
-                    matchedComp = 'dental/PatientDetailsPage';
-                    extraProps.patientId = pathname.split('/').filter(Boolean).pop();
-                } else if (pathname.startsWith('/receipt/')) {
-                    matchedComp = 'ReceiptPage';
-                    extraProps.saleId = pathname.split('/').filter(Boolean).pop();
-                }
-
-                let cachedUser = null;
-                let cachedStores = [];
-                let currentStoreId = null;
-                try {
-                    const u = localStorage.getItem('cached_auth_user');
-                    if (u) cachedUser = JSON.parse(u);
-                    const s = localStorage.getItem('cached_stores');
-                    if (s) cachedStores = JSON.parse(s);
-                    currentStoreId = localStorage.getItem('currentStoreId');
-                } catch (_) {}
-
-                if (pathname === '/' || pathname === '/dashboard') {
-                    const currentStore = cachedStores.find(st => st.id === currentStoreId) || cachedStores[0];
-                    if (currentStore) {
-                        const isDental = currentStore.business_type === 'dental_clinic' || currentStore.business_type === 'dental';
-                        const isPharmacy = currentStore.business_type === 'pharmacy';
-                        if (isPharmacy) {
-                            matchedComp = 'pharmacy/PharmacyDashboardPage';
-                        }
-                    }
-                }
-
-                const payload = {
-                    component: matchedComp,
-                    props: {
-                        auth: { user: cachedUser },
-                        initialStores: cachedStores,
-                        systemBranding: { system_name: 'Maaldhis' },
-                        isOfflineFallback: true,
-                        ...extraProps,
-                    },
-                    url: pathname,
-                    version: inertiaVersion,
-                };
-
-                return new Response(JSON.stringify(payload), {
-                    status: 200,
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'X-Inertia': 'true',
-                        'X-Inertia-Version': inertiaVersion,
-                    },
-                });
-            }
+            return await nativeFetch(input, init);
         }
 
         return nativeFetch(input, init);
@@ -509,17 +453,24 @@ if (typeof window !== 'undefined') {
             }
         }
 
-        // Ensure safe hydration on props only when offline/fallback and never on guest auth routes
+        // Ensure safe hydration on props only when offline and never on guest auth routes
         if (!initialPageData.props) initialPageData.props = {};
         const isGuestAuthRoute = GUEST_AUTH_ROUTES.has(currentPath);
-        const allowCachedAuthFallback = !isGuestAuthRoute && (Boolean(initialPageData.props.isOfflineFallback) || !navigator.onLine);
+        const allowCachedAuthFallback = !isGuestAuthRoute && !navigator.onLine;
         if (!initialPageData.props.auth) initialPageData.props.auth = { user: allowCachedAuthFallback ? cachedUser : null };
         else if (!initialPageData.props.auth.user && allowCachedAuthFallback && cachedUser) initialPageData.props.auth.user = cachedUser;
         if ((!initialPageData.props.initialStores || initialPageData.props.initialStores.length === 0) && allowCachedAuthFallback && cachedStores.length > 0) initialPageData.props.initialStores = cachedStores;
         if (!initialPageData.props.systemBranding) initialPageData.props.systemBranding = { system_name: 'Maaldhis' };
     } else {
-        // Fallback if data-page attribute is missing
-        let matchedComp = ROUTE_PAGE_MAP[currentPath] || 'DashboardPage';
+        // Never synthesize DashboardPage when data-page is missing online or for unauthenticated guests.
+        const isGuestAuthRoute = GUEST_AUTH_ROUTES.has(currentPath);
+        if (navigator.onLine || !cachedUser) {
+            if (!isGuestAuthRoute && !currentPath.startsWith('/menu/')) {
+                window.location.replace(currentPath.startsWith('/admin') ? '/admin/login' : '/login');
+            }
+        }
+
+        let matchedComp = ROUTE_PAGE_MAP[currentPath] || (isGuestAuthRoute ? 'LoginPage' : 'NotFound');
         let extraProps = {};
         if (isDynamicPatient) {
             matchedComp = 'dental/PatientDetailsPage';
@@ -532,10 +483,10 @@ if (typeof window !== 'undefined') {
         initialPageData = {
             component: matchedComp,
             props: {
-                auth: { user: cachedUser },
-                initialStores: cachedStores,
+                auth: { user: (!navigator.onLine && !isGuestAuthRoute) ? cachedUser : null },
+                initialStores: (!navigator.onLine && !isGuestAuthRoute) ? cachedStores : [],
                 systemBranding: { system_name: 'Maaldhis' },
-                isOfflineFallback: true,
+                isOfflineFallback: !navigator.onLine,
                 ...extraProps,
             },
             url: currentPath,
@@ -553,8 +504,11 @@ function applyDefaultLayout(name, page) {
     if (page && page.default) {
         if (!name.startsWith('LoginPage') &&
             !name.startsWith('SignupPage') &&
+            !name.startsWith('PrivacyPolicyPage') &&
+            !name.startsWith('TermsConditionsPage') &&
             !name.startsWith('ResetPasswordPage') &&
             !name.startsWith('CustomerDisplayPage') &&
+            !name.startsWith('restaurant/PublicMenuPage') &&
             !name.startsWith('admin/AdminLoginPage') &&
             !name.startsWith('NotFound') &&
             !page.default.layout) {
@@ -616,20 +570,27 @@ createInertiaApp({
             }
         }
         if (!importPage) {
-            console.error(`Page not found: ./pages/${name}.tsx, falling back to DashboardPage`);
-            importPage = pages['./pages/DashboardPage.tsx'];
+            console.error(`Page not found: ./pages/${name}.tsx, rendering NotFound`);
+            importPage = pages['./pages/NotFound.tsx'];
         }
 
         let page;
         try {
             page = await importPage();
+            try { sessionStorage.removeItem('maaldhis_chunk_reload'); } catch (_) {}
         } catch (err) {
-            console.warn(`[Inertia Resolver] Dynamic import for ${name} failed offline, falling back to DashboardPage:`, err);
-            try {
-                page = await pages['./pages/DashboardPage.tsx']();
-            } catch (fallbackErr) {
-                console.error('[Inertia Resolver] Dashboard fallback failed:', fallbackErr);
+            console.error(`[Inertia Resolver] Dynamic import for ${name} failed:`, err);
+            if (typeof window !== 'undefined' && navigator.onLine) {
+                try {
+                    const alreadyReloaded = sessionStorage.getItem('maaldhis_chunk_reload');
+                    if (!alreadyReloaded) {
+                        sessionStorage.setItem('maaldhis_chunk_reload', '1');
+                        window.location.reload();
+                        return;
+                    }
+                } catch (_) {}
             }
+            throw err;
         }
 
         if (page) {

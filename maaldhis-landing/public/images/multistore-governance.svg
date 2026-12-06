@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 220" fill="none">
+  <rect width="560" height="220" rx="18" fill="#F6F1E7"/>
+  <!-- Central Executive Hub -->
+  <rect x="200" y="22" width="160" height="58" rx="14" fill="#173C35"/>
+  <rect x="226" y="42" width="108" height="8" rx="4" fill="#F6F1E7"/>
+  <rect x="246" y="56" width="68" height="6" rx="3" fill="#BEA270"/>
+  <!-- Connector Lines -->
+  <path d="M280 80V108M280 108H105V128M280 108V128M280 108H455V128" stroke="#BEA270" stroke-width="2"/>
+  <!-- 3 Isolated Branch Cards -->
+  <rect x="25" y="128" width="160" height="72" rx="12" fill="#FFFFFF" stroke="#173C35" stroke-width="1.5"/>
+  <rect x="43" y="146" width="84" height="8" rx="4" fill="#173C35"/>
+  <rect x="43" y="164" width="124" height="18" rx="6" fill="#F6F1E7"/>
+  <rect x="200" y="128" width="160" height="72" rx="12" fill="#FFFFFF" stroke="#173C35" stroke-width="1.5"/>
+  <rect x="218" y="146" width="84" height="8" rx="4" fill="#173C35"/>
+  <rect x="218" y="164" width="124" height="18" rx="6" fill="#F6F1E7"/>
+  <rect x="375" y="128" width="160" height="72" rx="12" fill="#FFFFFF" stroke="#173C35" stroke-width="1.5"/>
+  <rect x="393" y="146" width="84" height="8" rx="4" fill="#173C35"/>
+  <rect x="393" y="164" width="124" height="18" rx="6" fill="#F6F1E7"/>
+</svg>
+

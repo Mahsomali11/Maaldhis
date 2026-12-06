@@ -14,8 +14,14 @@ export default function SelectStorePage() {
   const handleSelect = (store: typeof stores[0]) => {
     setCurrentStore(store);
     const isDental = store.business_type === 'dental_clinic' || store.business_type === 'dental';
-    const isPharmacy = store.business_type === 'pharmacy' || (!isDental && (Boolean(store.has_pharmacy_module) || /pharmacy|dispensary/i.test(store.store_name || '')));
-    const target = isPharmacy ? '/pharmacy/dashboard' : isDental ? '/dental/dashboard' : '/dashboard';
+    const isPharmacy = store.business_type === 'pharmacy' || (!isDental && store.business_type !== 'restaurant' && (Boolean(store.has_pharmacy_module) || /pharmacy|dispensary/i.test(store.store_name || '')));
+    const target = isPharmacy
+      ? '/pharmacy/dashboard'
+      : isDental
+        ? '/dental/dashboard'
+        : store.business_type === 'restaurant'
+          ? '/restaurant/dashboard'
+          : '/dashboard';
     navigate(target);
   };
 

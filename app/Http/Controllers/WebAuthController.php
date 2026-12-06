@@ -287,6 +287,9 @@ class WebAuthController extends Controller
         $request->validate([
             'email' => ValidationHelper::emailRules(true, 'unique:users,email'),
             'password' => 'required|min:6',
+            'accepted_terms' => 'accepted',
+        ], [
+            'accepted_terms.accepted' => 'You must accept the Terms and Conditions and Privacy Policy to create an account.',
         ]);
 
         $sessionVerified = $request->session()->get('registration_verified_email');
@@ -313,6 +316,7 @@ class WebAuthController extends Controller
                 'full_name' => $options['full_name'] ?? '',
                 'phone' => $options['phone'] ?? '',
                 'email_verified_at' => $verifiedRecord->verified_at ?? now(),
+                'terms_accepted_at' => now(),
             ]);
 
             $verifiedRecord->delete();
@@ -347,6 +351,9 @@ class WebAuthController extends Controller
             'storeName' => 'required|string|max:255',
             'storePhone' => ValidationHelper::phoneRules(false),
             'phone' => ValidationHelper::phoneRules(false),
+            'accepted_terms' => 'accepted',
+        ], [
+            'accepted_terms.accepted' => 'You must accept the Terms and Conditions and Privacy Policy to create an account.',
         ]);
 
         $sessionVerified = $request->session()->get('registration_verified_email');
@@ -382,6 +389,7 @@ class WebAuthController extends Controller
                 'full_name' => $request->fullName ?? '',
                 'phone' => $request->phone ?? '',
                 'email_verified_at' => $verifiedRecord->verified_at ?? now(),
+                'terms_accepted_at' => now(),
             ]);
 
             $createdStore = \App\Models\Store::create([

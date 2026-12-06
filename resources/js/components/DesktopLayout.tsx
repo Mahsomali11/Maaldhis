@@ -45,10 +45,14 @@ export default function DesktopLayout({ children }: DesktopLayoutProps) {
   // Enforce strict portal, role, and business_type boundaries on the frontend
   useEffect(() => {
     const path = url.split('?')[0];
-    if (!pageAuthUser && !user) {
-      const guestAllowed = ['/login', '/signup', '/reset-password', '/admin/login'];
-      if (!guestAllowed.includes(path)) {
-        router.visit(path.startsWith('/admin') ? '/admin/login' : '/login');
+    const guestAllowed = ['/login', '/signup', '/reset-password', '/admin/login'];
+    const isOnlineNow = typeof navigator === 'undefined' ? true : navigator.onLine;
+    if ((!pageAuthUser && isOnlineNow) || (!pageAuthUser && !user)) {
+      if (!guestAllowed.includes(path) && !path.startsWith('/menu/')) {
+        if (isOnlineNow) {
+          try { localStorage.removeItem('cached_auth_user'); } catch {}
+        }
+        window.location.replace(path.startsWith('/admin') ? '/admin/login' : '/login');
       }
       return;
     }
@@ -66,7 +70,14 @@ export default function DesktopLayout({ children }: DesktopLayoutProps) {
       const isDental = bType === 'dental_clinic' || bType === 'dental';
       const isPharmacy = isPharmacyStore(currentStore);
       const isHrm = bType === 'hrm';
-      const landing = isPharmacy ? '/pharmacy/dashboard' : isDental ? '/dental/dashboard' : '/dashboard';
+      const isRestaurant = bType === 'restaurant';
+      const landing = isPharmacy
+        ? '/pharmacy/dashboard'
+        : isDental
+          ? '/dental/dashboard'
+          : isRestaurant
+            ? '/restaurant/dashboard'
+            : '/dashboard';
       const role = String(pageAuthUser?.role || user?.role || 'owner').toLowerCase();
       const isStoreAdmin = ['owner', 'admin', 'clinic_admin', 'pharmacy_manager'].includes(role);
       const isHrmOnlyRole = ['hr_manager', 'hrm_officer', 'hrm_staff'].includes(role);
@@ -112,26 +123,32 @@ export default function DesktopLayout({ children }: DesktopLayoutProps) {
         prefixes.some((prefix) => path === prefix || path.startsWith(prefix + '/') || (prefix.endsWith('-') && path.startsWith(prefix)));
 
       if (isHrm) {
-        const blockedForHrm = ['/start-sale', '/pos', '/sale', '/inventory', '/categories', '/sales-report', '/stock-report', '/stock-transfers', '/purchases', '/suppliers', '/customers', '/credit-record', '/returns', '/receipt-history', '/expenses', '/cash-flow', '/payment-accounts', '/dental', '/dental-', '/patients', '/appointments', '/doctors', '/pharmacy'];
+        const blockedForHrm = ['/start-sale', '/pos', '/sale', '/inventory', '/categories', '/sales-report', '/stock-report', '/stock-transfers', '/purchases', '/suppliers', '/customers', '/credit-record', '/returns', '/receipt-history', '/expenses', '/cash-flow', '/payment-accounts', '/dental', '/dental-', '/patients', '/appointments', '/doctors', '/pharmacy', '/restaurant'];
         if (matchesPrefix(blockedForHrm) || path.startsWith('/accounting/')) {
           router.visit('/dashboard');
           return;
         }
       } else if (isPharmacy) {
-        const blockedForPharmacy = ['/start-sale', '/pos', '/sale', '/inventory', '/categories', '/stock-report', '/dental', '/dental-', '/patients', '/appointments', '/doctors'];
+        const blockedForPharmacy = ['/start-sale', '/pos', '/sale', '/inventory', '/categories', '/stock-report', '/dental', '/dental-', '/patients', '/appointments', '/doctors', '/restaurant'];
         if (matchesPrefix(blockedForPharmacy)) {
           router.visit('/pharmacy/dashboard');
           return;
         }
       } else if (isDental) {
-        const blockedForDental = ['/start-sale', '/pos', '/sale', '/inventory', '/categories', '/stock-report', '/pharmacy'];
+        const blockedForDental = ['/start-sale', '/pos', '/sale', '/inventory', '/categories', '/stock-report', '/pharmacy', '/restaurant'];
         if (matchesPrefix(blockedForDental)) {
           router.visit('/dental/dashboard');
           return;
         }
+      } else if (isRestaurant) {
+        const blockedForRestaurant = ['/dental', '/dental-', '/patients', '/appointments', '/doctors', '/pharmacy'];
+        if (matchesPrefix(blockedForRestaurant)) {
+          router.visit('/restaurant/dashboard');
+          return;
+        }
       } else {
-        // Retail / Wholesale / Standard stores must never remain on Dental or Pharmacy clinical routes
-        const blockedForRetail = ['/dental', '/dental-', '/patients', '/appointments', '/doctors', '/pharmacy'];
+        // Retail / Wholesale / Standard stores must never remain on Dental, Pharmacy, or Restaurant clinical routes
+        const blockedForRetail = ['/dental', '/dental-', '/patients', '/appointments', '/doctors', '/pharmacy', '/restaurant'];
         if (matchesPrefix(blockedForRetail)) {
           router.visit('/dashboard');
           return;

@@ -5,7 +5,7 @@ import {
   Settings, BookOpen, HelpCircle, Store, LogOut, ChevronDown, Check, Plus, Lock, User, Wallet,
   ChevronsUpDown, ShieldCheck, LayoutDashboard, Database, Smartphone, DollarSign, Layers,
   Stethoscope, Calendar, HeartPulse, UserCheck, Pill, Briefcase, Scale, Landmark,
-  ClipboardCheck, ShieldAlert, Trash2, CalendarCheck, X
+  ClipboardCheck, ShieldAlert, Trash2, CalendarCheck, X, UtensilsCrossed
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { useAdmin } from '@/context/AdminContext';
@@ -130,10 +130,31 @@ const hrmBottomNav = [
   { label: 'Preferences', icon: Settings, path: '/preferences' },
 ];
 
+const restaurantMainNav = [
+  { label: 'Restaurant Dashboard', icon: LayoutDashboard, path: '/restaurant/dashboard' },
+  { label: 'Floor & Tables', icon: Store, path: '/restaurant/floor' },
+  { label: 'Restaurant POS', icon: UtensilsCrossed, path: '/restaurant/pos' },
+  { label: 'Kitchen Display (KOT)', icon: ClipboardCheck, path: '/restaurant/kitchen' },
+  { label: 'Menu & Combos', icon: BookOpen, path: '/restaurant/menu' },
+  { label: 'Wastage Log', icon: Trash2, path: '/restaurant/wastage' },
+  { label: 'Shift Close (Z-Report)', icon: Lock, path: '/restaurant/shift-close' },
+];
+
+const restaurantModuleNav = [
+  { label: 'Ingredients / Inventory', icon: Package, path: '/inventory' },
+  { label: 'Purchases', icon: ShoppingCart, path: '/purchases' },
+  { label: 'Suppliers', icon: Truck, path: '/suppliers' },
+  { label: 'Expenses', icon: Receipt, path: '/expenses' },
+  { label: 'Cash Flow', icon: TrendingUp, path: '/cash-flow' },
+  { label: 'Credit Record', icon: CreditCard, path: '/credit-record' },
+  { label: 'Staff Accounts', icon: UserCog, path: '/staff-accounts' },
+  { label: 'Activity Log', icon: ShieldCheck, path: '/activity-log' },
+];
+
 export const isPharmacyStore = (store: any) => {
   if (!store) return false;
   if (store.business_type === 'pharmacy') return true;
-  if (store.business_type === 'dental_clinic' || store.business_type === 'dental' || store.business_type === 'hrm') return false;
+  if (store.business_type === 'dental_clinic' || store.business_type === 'dental' || store.business_type === 'hrm' || store.business_type === 'restaurant') return false;
   if (store.has_pharmacy_module) return true;
   if (typeof store.store_name === 'string' && /pharmacy|dispensary/i.test(store.store_name)) return true;
   return false;
@@ -307,6 +328,7 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
   const isHrmStore = currentStore?.business_type === 'hrm';
   const isHrmOnlyRole = ['hr_manager', 'hrm_officer', 'hrm_staff'].includes(String(role || '').toLowerCase());
   const isDentalClinic = currentStore?.business_type === 'dental_clinic';
+  const isRestaurant = currentStore?.business_type === 'restaurant';
   const isPharmacyMode = isPharmacyStore(currentStore);
   const isPharmacyEnabled = isPharmacyMode;
 
@@ -521,17 +543,21 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
       ? hrmMainNav
       : isDentalClinic
         ? dentalMainNav
-        : isPharmacyMode
-          ? pharmacyMainNav
-          : mainNav;
+        : isRestaurant
+          ? restaurantMainNav
+          : isPharmacyMode
+            ? pharmacyMainNav
+            : mainNav;
 
   const activeModuleSource = (isHrmStore || isHrmOnlyRole)
     ? hrmModuleNav
     : isDentalClinic
       ? dentalModuleNav
-      : isPharmacyMode
-        ? pharmacyModuleNav
-        : moduleNav;
+      : isRestaurant
+        ? restaurantModuleNav
+        : isPharmacyMode
+          ? pharmacyModuleNav
+          : moduleNav;
 
   const filteredMainNav = isHrmOnlyRole ? activeMainSource : activeMainSource.filter(item => isItemVisible(item.path));
   const filteredModuleNav = (isHrmStore || isHrmOnlyRole) ? [] : activeModuleSource.filter(item => isItemVisible(item.path));
@@ -566,7 +592,7 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
           <div className="flex flex-col min-w-0">
             <span className="font-black text-xl tracking-tight text-foreground leading-none truncate">{systemName}</span>
             <span className="text-[10px] font-bold text-primary capitalize tracking-widest mt-1 leading-none">
-              {isAdmin ? 'Admin Portal' : (isHrmStore || isHrmOnlyRole) ? 'HRM & Biometric' : isPharmacyMode ? 'Pharmacy & Dispensary' : isDentalClinic ? 'Dental Clinic' : 'POS System'}
+              {isAdmin ? 'Admin Portal' : (isHrmStore || isHrmOnlyRole) ? 'HRM & Biometric' : isRestaurant ? 'Restaurant Pro' : isPharmacyMode ? 'Pharmacy & Dispensary' : isDentalClinic ? 'Dental Clinic' : 'POS System'}
             </span>
           </div>
         </div>
@@ -636,7 +662,7 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
             <>
               <div className="space-y-1">
                 <p className="text-[11px] font-bold text-muted-foreground capitalize tracking-widest px-4 mb-3">
-                  {(isHrmStore || isHrmOnlyRole) ? 'HRM & Attendance' : isPharmacyMode ? 'Pharmacy' : isDentalClinic ? 'Clinical' : 'Main'}
+                  {(isHrmStore || isHrmOnlyRole) ? 'HRM & Attendance' : isRestaurant ? 'Restaurant' : isPharmacyMode ? 'Pharmacy' : isDentalClinic ? 'Clinical' : 'Main'}
                 </p>
                 {filteredMainNav.map(item => <SidebarNavItem key={item.path} {...sharedNavProps} {...item} />)}
               </div>
@@ -819,9 +845,11 @@ export default function DesktopSidebar({ isMobile = false }: { isMobile?: boolea
                             ? '/pharmacy/dashboard'
                             : isDental
                               ? '/dental/dashboard'
-                              : targetStore.business_type === 'hrm'
-                                ? '/hrm-dashboard'
-                                : '/dashboard';
+                              : targetStore.business_type === 'restaurant'
+                                ? '/restaurant/dashboard'
+                                : targetStore.business_type === 'hrm'
+                                  ? '/hrm-dashboard'
+                                  : '/dashboard';
                           navigate(targetRoute);
                         }}
                         className="flex-1 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-bold hover:opacity-90"

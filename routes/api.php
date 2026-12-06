@@ -28,6 +28,10 @@ Route::get('/system-branding', function () {
 // Public endpoint to retrieve active business models for registration & onboarding
 Route::get('/business-models', [\App\Http\Controllers\Admin\AdminBusinessModelController::class, 'publicIndex']);
 
+// Public endpoints for standalone Maaldhis Landing Page (sanitized, zero tenant data)
+Route::get('/public/landing-config', [\App\Http\Controllers\Admin\AdminLandingController::class, 'publicConfig']);
+Route::get('/public/plans', [\App\Http\Controllers\Admin\AdminLandingController::class, 'publicPlans']);
+
 // Universal Biometric Device Push / Webhook Ingestion & ZKTeco ADMS Polling Endpoints
 Route::post('/biometric/v1/push', [\App\Http\Controllers\HrmAttendanceController::class, 'ingestBiometricWebhook']);
 Route::post('/hrm/biometric/push', [\App\Http\Controllers\HrmAttendanceController::class, 'ingestBiometricWebhook']);
@@ -94,6 +98,37 @@ Route::middleware(['auth:sanctum'])->group(function () {
     Route::get('/announcements/active', [\App\Http\Controllers\Admin\AdminGovernanceController::class, 'activeAnnouncements']);
     Route::get('/owner/stores-summary', [\App\Http\Controllers\Admin\AdminGovernanceController::class, 'ownerStoresSummary']);
     Route::post('/user/active-store', [\App\Http\Controllers\WebAuthController::class, 'setActiveStore']);
+
+    // Full Restaurant Pro API endpoints (strictly store_id isolated)
+    Route::prefix('restaurant')->group(function () {
+        Route::get('/dashboard', [\App\Http\Controllers\RestaurantController::class, 'dashboard']);
+        Route::get('/floor', [\App\Http\Controllers\RestaurantController::class, 'floorIndex']);
+        Route::post('/zones', [\App\Http\Controllers\RestaurantController::class, 'saveZone']);
+        Route::post('/tables', [\App\Http\Controllers\RestaurantController::class, 'saveTable']);
+        Route::patch('/tables/{id}/status', [\App\Http\Controllers\RestaurantController::class, 'updateTableStatus']);
+        Route::post('/tables/transfer', [\App\Http\Controllers\RestaurantController::class, 'transferTable']);
+
+        Route::get('/menu', [\App\Http\Controllers\RestaurantController::class, 'menuIndex']);
+        Route::post('/menu/categories', [\App\Http\Controllers\RestaurantController::class, 'saveCategory']);
+        Route::post('/menu/items', [\App\Http\Controllers\RestaurantController::class, 'saveMenuItem']);
+        Route::patch('/menu/items/{id}/availability', [\App\Http\Controllers\RestaurantController::class, 'toggleAvailability']);
+        Route::delete('/menu/items/{id}', [\App\Http\Controllers\RestaurantController::class, 'deleteMenuItem']);
+
+        Route::get('/orders', [\App\Http\Controllers\RestaurantController::class, 'ordersIndex']);
+        Route::post('/orders', [\App\Http\Controllers\RestaurantController::class, 'storeOrder']);
+        Route::patch('/orders/{id}/status', [\App\Http\Controllers\RestaurantController::class, 'updateOrderStatus']);
+        Route::post('/orders/{id}/checkout', [\App\Http\Controllers\RestaurantController::class, 'checkoutOrder']);
+        Route::post('/orders/{id}/toggle-rush', [\App\Http\Controllers\RestaurantController::class, 'toggleOrderRush']);
+        Route::post('/orders/{id}/notify-ready', [\App\Http\Controllers\RestaurantController::class, 'notifyOrderReady']);
+
+        Route::post('/menu/items/{id}/portions', [\App\Http\Controllers\RestaurantController::class, 'updateMenuPortions']);
+        Route::get('/public-menu-settings', [\App\Http\Controllers\RestaurantController::class, 'publicMenuSettings']);
+        Route::post('/public-menu-settings', [\App\Http\Controllers\RestaurantController::class, 'savePublicMenuSettings']);
+        Route::get('/analytics', [\App\Http\Controllers\RestaurantController::class, 'analytics']);
+
+        Route::get('/wastage', [\App\Http\Controllers\RestaurantController::class, 'wastageIndex']);
+        Route::post('/wastage', [\App\Http\Controllers\RestaurantController::class, 'storeWastage']);
+    });
     Route::get('/shift-close/summary', [\App\Http\Controllers\StoreShiftCloseController::class, 'summary']);
     Route::post('/shift-close', [\App\Http\Controllers\StoreShiftCloseController::class, 'store']);
 
@@ -367,6 +402,8 @@ Route::middleware(['auth:sanctum'])->group(function () {
             Route::put('/announcements/{id}', [\App\Http\Controllers\Admin\AdminGovernanceController::class, 'updateAnnouncement']);
             Route::delete('/announcements/{id}', [\App\Http\Controllers\Admin\AdminGovernanceController::class, 'destroyAnnouncement']);
             Route::get('/system-health', [\App\Http\Controllers\Admin\AdminGovernanceController::class, 'systemHealth']);
+            Route::get('/landing-settings', [\App\Http\Controllers\Admin\AdminLandingController::class, 'adminShow']);
+            Route::put('/landing-settings', [\App\Http\Controllers\Admin\AdminLandingController::class, 'adminUpdate']);
 
             Route::post('/users/{id}/multi-store-policy', function (Request $request, string $id) {
                 $targetUser = \App\Models\User::findOrFail($id);

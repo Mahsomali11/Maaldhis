@@ -41,6 +41,12 @@ export const FEATURE_KEYS = {
   hrm_shifts: 'hrm_shifts',
   hrm_leaves: 'hrm_leaves',
   hrm_devices: 'hrm_devices',
+  restaurant_dashboard: 'restaurant_dashboard',
+  restaurant_floor: 'restaurant_floor',
+  restaurant_pos: 'restaurant_pos',
+  restaurant_kitchen: 'restaurant_kitchen',
+  restaurant_menu: 'restaurant_menu',
+  restaurant_wastage: 'restaurant_wastage',
 } as const;
 
 export type FeatureKey = keyof typeof FEATURE_KEYS;
@@ -131,6 +137,17 @@ export const FEATURE_GROUPS = [
       { key: 'hrm_shifts', label: 'Work Shifts & Grace Period Schedules' },
       { key: 'hrm_leaves', label: 'Employee Leave Requests & Approvals' },
       { key: 'hrm_devices', label: 'Universal Biometric Device Connector' },
+    ]
+  },
+  {
+    name: 'Full Restaurant Pro Module',
+    features: [
+      { key: 'restaurant_dashboard', label: 'Restaurant Dashboard & Live Kitchen Metrics' },
+      { key: 'restaurant_floor', label: 'Dining Zones & Table Management' },
+      { key: 'restaurant_pos', label: 'Restaurant POS (Dine-In, Takeaway & Delivery)' },
+      { key: 'restaurant_kitchen', label: 'Kitchen Order Tickets (KOT) Display' },
+      { key: 'restaurant_menu', label: 'Menu, Modifiers, Combos & Recipes' },
+      { key: 'restaurant_wastage', label: 'Food & Ingredient Wastage Log' },
     ]
   }
 ];

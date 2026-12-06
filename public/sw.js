@@ -4,13 +4,13 @@
  * Strictly checks navigator.onLine to bypass all network timeouts immediately when offline.
  */
 
-const CACHE_VERSION = 'maaldhis-pwa-v8';
+const CACHE_VERSION = 'maaldhis-pwa-v9';
 const STATIC_CACHE = `maaldhis-static-${CACHE_VERSION}`;
 const HTML_SHELL_CACHE = `maaldhis-html-${CACHE_VERSION}`;
 const INERTIA_DATA_CACHE = `maaldhis-inertia-${CACHE_VERSION}`;
 const API_CACHE = `maaldhis-api-${CACHE_VERSION}`;
 
-const SW_AUTH_PATHS = new Set(['/login', '/signup', '/logout', '/admin/login', '/admin/logout', '/reset-password']);
+const SW_AUTH_PATHS = new Set(['/login', '/signup', '/logout', '/admin/login', '/admin/logout', '/reset-password', '/license-blocked']);
 
 let lastKnownAuth = null;
 let lastKnownStores = [];
@@ -396,45 +396,49 @@ self.addEventListener('fetch', (event) => {
           // Network failed or timed out
         }
 
-        // Fallback to local cached Inertia response or synthetic payload
-        const cache = await caches.open(INERTIA_DATA_CACHE);
-        let cached = (await cache.match(request.url)) || (await cache.match(url.pathname));
-        if (cached) {
-          const cachedHeaders = new Headers(cached.headers);
-          cachedHeaders.set('Content-Type', 'application/json');
-          cachedHeaders.set('X-Inertia', 'true');
-          if (inertiaVersion) {
-            cachedHeaders.set('X-Inertia-Version', inertiaVersion);
+        // Fallback ONLY when actually offline and authenticated; never serve Dashboard fallback while online or to guests
+        if (isOffline && lastKnownAuth?.user) {
+          const cache = await caches.open(INERTIA_DATA_CACHE);
+          let cached = (await cache.match(request.url)) || (await cache.match(url.pathname));
+          if (cached) {
+            const cachedHeaders = new Headers(cached.headers);
+            cachedHeaders.set('Content-Type', 'application/json');
+            cachedHeaders.set('X-Inertia', 'true');
+            if (inertiaVersion) {
+              cachedHeaders.set('X-Inertia-Version', inertiaVersion);
+            }
+            const body = await cached.blob();
+            return new Response(body, {
+              status: 200,
+              headers: cachedHeaders,
+            });
           }
-          const body = await cached.blob();
-          return new Response(body, {
+
+          const { component, props: routeProps } = resolveRouteComponent(url.pathname);
+          const payload = {
+            component,
+            props: {
+              auth: lastKnownAuth,
+              initialStores: lastKnownStores || [],
+              systemBranding: lastKnownBranding || { system_name: 'Maaldhis' },
+              isOfflineFallback: true,
+              ...routeProps,
+            },
+            url: url.pathname,
+            version: inertiaVersion,
+          };
+
+          return new Response(JSON.stringify(payload), {
             status: 200,
-            headers: cachedHeaders,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Inertia': 'true',
+              'X-Inertia-Version': inertiaVersion,
+            },
           });
         }
 
-        const { component, props: routeProps } = resolveRouteComponent(url.pathname);
-        const payload = {
-          component,
-          props: {
-            auth: lastKnownAuth || { user: null },
-            initialStores: lastKnownStores || [],
-            systemBranding: lastKnownBranding || { system_name: 'Maaldhis' },
-            isOfflineFallback: true,
-            ...routeProps,
-          },
-          url: url.pathname,
-          version: inertiaVersion,
-        };
-
-        return new Response(JSON.stringify(payload), {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Inertia': 'true',
-            'X-Inertia-Version': inertiaVersion,
-          },
-        });
+        return Response.redirect(url.pathname.startsWith('/admin') ? '/admin/login' : '/login', 302);
       })()
     );
     return;
@@ -472,13 +476,16 @@ self.addEventListener('fetch', (event) => {
         try {
           const networkResponse = await fetchWithTimeout(request, 10000);
           if (networkResponse) {
-            if (networkResponse.status === 200 && !SW_AUTH_PATHS.has(url.pathname)) {
+            if (
+              networkResponse.status === 200 &&
+              !networkResponse.redirected &&
+              !SW_AUTH_PATHS.has(url.pathname) &&
+              !url.pathname.startsWith('/menu/')
+            ) {
               const isHtml = await isValidHtmlResponse(networkResponse);
               if (isHtml) {
                 cache.put(request.url, networkResponse.clone());
                 cache.put(url.pathname, networkResponse.clone());
-                cache.put('__app_shell__', networkResponse.clone());
-                cache.put('/', networkResponse.clone());
               }
             }
             return networkResponse;
@@ -487,17 +494,10 @@ self.addEventListener('fetch', (event) => {
           // Network failed or timed out
         }
 
-        // Fallback to cached shell
-        let candidate = (await cache.match(request.url)) || (await cache.match(url.pathname));
-        if (await isValidHtmlResponse(candidate)) return candidate;
-
-        candidate = (await cache.match('__app_shell__')) || (await cache.match('/dashboard')) || (await cache.match('/'));
-        if (await isValidHtmlResponse(candidate)) return candidate;
-
-        const keys = await cache.keys();
-        for (const req of keys) {
-          const res = await cache.match(req);
-          if (await isValidHtmlResponse(res)) return res;
+        // Only serve cached HTML shell when offline and authenticated; otherwise show offline page or login
+        if (isOffline && lastKnownAuth?.user) {
+          let candidate = (await cache.match(request.url)) || (await cache.match(url.pathname));
+          if (await isValidHtmlResponse(candidate)) return candidate;
         }
 
         return new Response(getOfflineHtml(), { headers: { 'Content-Type': 'text/html; charset=utf-8' } });

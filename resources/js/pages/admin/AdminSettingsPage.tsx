@@ -1,8 +1,8 @@
 import PageHeader from '@/components/PageHeader';
 import { useEffect, useState, useRef } from 'react';
-import { api as apiClient } from '@/api';
+import { api as apiClient, csrfFetch } from '@/api';
 import { toast } from 'sonner';
-import { Save, Upload, X, Globe, Image as ImageIcon, Type, Store, Loader2, Briefcase, ArrowRight } from 'lucide-react';
+import { Save, Upload, X, Globe, Image as ImageIcon, Type, Store, Loader2, Briefcase, ArrowRight, Plus, Trash2, LayoutTemplate } from 'lucide-react';
 import { Link } from '@inertiajs/react';
 import {
   clearPlatformNameCache,
@@ -17,7 +17,40 @@ const BRANDING_KEYS = [
   'platform_logo',
   'system_favicon',
   'platform_favicon',
+  'landing_page_config',
 ];
+
+interface LandingFaqItem {
+  q: string;
+  a: string;
+}
+
+interface LandingPageConfig {
+  hero_badge: string;
+  hero_headline: string;
+  hero_subheadline: string;
+  primary_cta_label: string;
+  secondary_cta_label: string;
+  highlights: string[];
+  faqs: LandingFaqItem[];
+  contact_email: string;
+  contact_phone: string;
+  footer_tagline: string;
+}
+
+const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
+  hero_badge: 'Five Business Models · Standardized in $ USD',
+  hero_headline: 'One Disciplined Platform for Every Store, Pharmacy & Clinic.',
+  hero_subheadline:
+    'Run Retail & Wholesale POS, FEFO Pharmacy Dispensaries, Dental Clinics, and HRM Biometric Attendance with automated IFRS/GAAP double-entry accounting—strictly isolated per branch.',
+  primary_cta_label: 'Get Started Free',
+  secondary_cta_label: 'Explore Workspaces',
+  highlights: ['Offline IndexedDB', 'IFRS/GAAP Ledger', 'Per-Store Isolation'],
+  faqs: [],
+  contact_email: 'support@maaldhis.com',
+  contact_phone: '',
+  footer_tagline: 'Multi-Industry SaaS ERP & POS ($ USD)',
+};
 
 function getCsrfToken(): string {
   if (typeof document === 'undefined') return '';
@@ -44,12 +77,55 @@ export default function AdminSettingsPage() {
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [uploadingFavicon, setUploadingFavicon] = useState(false);
 
+  const [activeTab, setActiveTab] = useState<'branding' | 'landing'>('branding');
+  const [landingConfig, setLandingConfig] = useState<LandingPageConfig>(DEFAULT_LANDING_CONFIG);
+  const [savingLanding, setSavingLanding] = useState(false);
+
   const logoInputRef = useRef<HTMLInputElement>(null);
   const faviconInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     loadSettings();
+    loadLandingSettings();
   }, []);
+
+  const loadLandingSettings = async () => {
+    try {
+      const res = await csrfFetch('/api/admin/landing-settings');
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.config) {
+          setLandingConfig({ ...DEFAULT_LANDING_CONFIG, ...data.config });
+        }
+      }
+    } catch {
+      // keep defaults
+    }
+  };
+
+  const handleSaveLanding = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setSavingLanding(true);
+    try {
+      const res = await csrfFetch('/api/admin/landing-settings', {
+        method: 'PUT',
+        body: JSON.stringify(landingConfig),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data?.message || 'Failed to save landing page settings.');
+        return;
+      }
+      if (data?.config) {
+        setLandingConfig({ ...DEFAULT_LANDING_CONFIG, ...data.config });
+      }
+      toast.success('Landing page settings saved & published.');
+    } catch {
+      toast.error('Failed to save landing page settings.');
+    } finally {
+      setSavingLanding(false);
+    }
+  };
 
   const loadSettings = async () => {
     setLoading(true);
@@ -295,17 +371,249 @@ export default function AdminSettingsPage() {
       <PageHeader
         title="System Settings"
         rightAction={
-          <button
-            type="button"
-            onClick={() => handleSaveBranding()}
-            disabled={savingBranding}
-            className="flex items-center gap-2 bg-primary text-primary-foreground px-5 py-2.5 rounded-lg text-sm font-bold shadow-sm hover:opacity-90 transition-opacity disabled:opacity-50"
-          >
-            {savingBranding ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
-            <span>{savingBranding ? 'Saving...' : 'Save Branding'}</span>
-          </button>
+          activeTab === 'branding' ? (
+            <button
+              type="button"
+              onClick={() => handleSaveBranding()}
+              disabled={savingBranding}
+              className="flex items-center gap-2 bg-primary text-primary-foreground px-5 py-2.5 rounded-lg text-sm font-bold shadow-sm hover:opacity-90 transition-opacity disabled:opacity-50"
+            >
+              {savingBranding ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+              <span>{savingBranding ? 'Saving...' : 'Save Branding'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => handleSaveLanding()}
+              disabled={savingLanding}
+              className="flex items-center gap-2 bg-primary text-primary-foreground px-5 py-2.5 rounded-lg text-sm font-bold shadow-sm hover:opacity-90 transition-opacity disabled:opacity-50"
+            >
+              {savingLanding ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+              <span>{savingLanding ? 'Saving...' : 'Save Landing Page'}</span>
+            </button>
+          )
         }
       />
+
+      {/* Settings Navigation Tabs */}
+      <div className="flex bg-muted p-1 rounded-xl w-fit">
+        <button
+          type="button"
+          onClick={() => setActiveTab('branding')}
+          className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+            activeTab === 'branding'
+              ? 'bg-background text-foreground shadow-sm'
+              : 'text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          <Globe size={14} />
+          <span>System Branding &amp; Parameters</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('landing')}
+          className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+            activeTab === 'landing'
+              ? 'bg-background text-foreground shadow-sm'
+              : 'text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          <LayoutTemplate size={14} />
+          <span>Landing Page Content</span>
+        </button>
+      </div>
+
+      {activeTab === 'landing' ? (
+        <form onSubmit={handleSaveLanding} className="space-y-6">
+          <div className="bg-card rounded-xl border border-border overflow-hidden shadow-sm">
+            <div className="p-6 border-b border-border bg-muted/20">
+              <h2 className="text-lg font-bold text-foreground">Hero &amp; Call-to-Action Content</h2>
+              <p className="text-sm text-muted-foreground mt-1">
+                Changes saved here publish automatically to the standalone Maaldhis Landing Page. Plans sync automatically from Admin Plans.
+              </p>
+            </div>
+            <div className="p-6 grid grid-cols-1 md:grid-cols-2 gap-5 text-xs">
+              <div className="md:col-span-2">
+                <label className="block font-bold text-muted-foreground uppercase mb-1.5">Hero Badge</label>
+                <input
+                  type="text"
+                  required
+                  value={landingConfig.hero_badge}
+                  onChange={(e) => setLandingConfig({ ...landingConfig, hero_badge: e.target.value })}
+                  className="w-full px-3.5 h-10 rounded-lg border border-input bg-background text-sm"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block font-bold text-muted-foreground uppercase mb-1.5">Hero Headline</label>
+                <input
+                  type="text"
+                  required
+                  value={landingConfig.hero_headline}
+                  onChange={(e) => setLandingConfig({ ...landingConfig, hero_headline: e.target.value })}
+                  className="w-full px-3.5 h-10 rounded-lg border border-input bg-background text-sm font-semibold"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block font-bold text-muted-foreground uppercase mb-1.5">Hero Subheadline</label>
+                <textarea
+                  rows={3}
+                  required
+                  value={landingConfig.hero_subheadline}
+                  onChange={(e) => setLandingConfig({ ...landingConfig, hero_subheadline: e.target.value })}
+                  className="w-full p-3.5 rounded-lg border border-input bg-background text-sm"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-muted-foreground uppercase mb-1.5">Primary CTA Label</label>
+                <input
+                  type="text"
+                  required
+                  value={landingConfig.primary_cta_label}
+                  onChange={(e) => setLandingConfig({ ...landingConfig, primary_cta_label: e.target.value })}
+                  className="w-full px-3.5 h-10 rounded-lg border border-input bg-background text-sm"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-muted-foreground uppercase mb-1.5">Secondary CTA Label</label>
+                <input
+                  type="text"
+                  required
+                  value={landingConfig.secondary_cta_label}
+                  onChange={(e) => setLandingConfig({ ...landingConfig, secondary_cta_label: e.target.value })}
+                  className="w-full px-3.5 h-10 rounded-lg border border-input bg-background text-sm"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block font-bold text-muted-foreground uppercase mb-1.5">
+                  Key Highlights (comma-separated, up to 3)
+                </label>
+                <input
+                  type="text"
+                  value={landingConfig.highlights.join(', ')}
+                  onChange={(e) =>
+                    setLandingConfig({
+                      ...landingConfig,
+                      highlights: e.target.value.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 3),
+                    })
+                  }
+                  className="w-full px-3.5 h-10 rounded-lg border border-input bg-background text-sm"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* FAQ Editor */}
+          <div className="bg-card rounded-xl border border-border overflow-hidden shadow-sm">
+            <div className="p-6 border-b border-border bg-muted/20 flex items-center justify-between gap-4">
+              <div>
+                <h2 className="text-lg font-bold text-foreground">Frequently Asked Questions</h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Manage FAQ entries displayed on the landing page.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setLandingConfig({
+                    ...landingConfig,
+                    faqs: [...landingConfig.faqs, { q: '', a: '' }],
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-primary/10 text-primary text-xs font-bold hover:bg-primary/20"
+              >
+                <Plus size={14} /> Add FAQ
+              </button>
+            </div>
+            <div className="p-6 space-y-4">
+              {landingConfig.faqs.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No custom FAQs added yet.</p>
+              ) : (
+                landingConfig.faqs.map((faq, idx) => (
+                  <div key={idx} className="p-4 rounded-xl border border-border bg-muted/15 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-muted-foreground">FAQ #{idx + 1}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLandingConfig({
+                            ...landingConfig,
+                            faqs: landingConfig.faqs.filter((_, i) => i !== idx),
+                          })
+                        }
+                        className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Question..."
+                      value={faq.q}
+                      onChange={(e) => {
+                        const next = [...landingConfig.faqs];
+                        next[idx] = { ...next[idx], q: e.target.value };
+                        setLandingConfig({ ...landingConfig, faqs: next });
+                      }}
+                      className="w-full px-3 h-9 rounded-lg border border-input bg-background text-sm font-semibold"
+                    />
+                    <textarea
+                      rows={2}
+                      required
+                      placeholder="Answer..."
+                      value={faq.a}
+                      onChange={(e) => {
+                        const next = [...landingConfig.faqs];
+                        next[idx] = { ...next[idx], a: e.target.value };
+                        setLandingConfig({ ...landingConfig, faqs: next });
+                      }}
+                      className="w-full p-3 rounded-lg border border-input bg-background text-xs"
+                    />
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* Footer & Contact Details */}
+          <div className="bg-card rounded-xl border border-border overflow-hidden shadow-sm">
+            <div className="p-6 border-b border-border bg-muted/20">
+              <h2 className="text-lg font-bold text-foreground">Footer &amp; Contact Details</h2>
+            </div>
+            <div className="p-6 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              <div>
+                <label className="block font-bold text-muted-foreground uppercase mb-1.5">Footer Tagline</label>
+                <input
+                  type="text"
+                  value={landingConfig.footer_tagline}
+                  onChange={(e) => setLandingConfig({ ...landingConfig, footer_tagline: e.target.value })}
+                  className="w-full px-3 h-10 rounded-lg border border-input bg-background text-sm"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-muted-foreground uppercase mb-1.5">Contact Email</label>
+                <input
+                  type="email"
+                  value={landingConfig.contact_email}
+                  onChange={(e) => setLandingConfig({ ...landingConfig, contact_email: e.target.value })}
+                  className="w-full px-3 h-10 rounded-lg border border-input bg-background text-sm"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-muted-foreground uppercase mb-1.5">Contact Phone</label>
+                <input
+                  type="text"
+                  value={landingConfig.contact_phone}
+                  onChange={(e) => setLandingConfig({ ...landingConfig, contact_phone: e.target.value })}
+                  placeholder="+1 ..."
+                  className="w-full px-3 h-10 rounded-lg border border-input bg-background text-sm"
+                />
+              </div>
+            </div>
+          </div>
+        </form>
+      ) : (
+        <>
 
       {/* System Branding Card */}
       <div className="bg-card rounded-xl border border-border overflow-hidden shadow-sm">
@@ -548,6 +856,8 @@ export default function AdminSettingsPage() {
             </div>
           ))}
         </div>
+      )}
+        </>
       )}
     </div>
   );

@@ -246,6 +246,10 @@ class StoreAccessHelper
             return '/dental/dashboard';
         }
 
+        if ($bType === 'restaurant') {
+            return '/restaurant/dashboard';
+        }
+
         return '/dashboard';
     }
 
@@ -262,6 +266,33 @@ class StoreAccessHelper
         $bType = $store->business_type;
         $isDental = in_array($bType, ['dental_clinic', 'dental'], true);
         $isPharmacy = $bType === 'pharmacy' || (!empty($store->has_pharmacy_module) && !$isDental);
+        $isRestaurant = $bType === 'restaurant';
+
+        // Dedicated Restaurant Pro Mode Guard
+        if ($isRestaurant) {
+            $blockedForRestaurant = [
+                '/pharmacy',
+                '/dental',
+                '/dental-charting',
+                '/dental-billing',
+                '/dental-catalog',
+                '/dental-doctors',
+                '/patients',
+                '/appointments',
+                '/doctors',
+            ];
+            foreach ($blockedForRestaurant as $blocked) {
+                if ($path === $blocked || str_starts_with($path, $blocked . '/')) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // Non-restaurant stores cannot access /restaurant/*
+        if (str_starts_with($path, '/restaurant')) {
+            return false;
+        }
 
         // Dedicated Pharmacy Mode Guard
         if ($isPharmacy) {
